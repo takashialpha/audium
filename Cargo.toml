@@ -8,7 +8,7 @@ edition = "2024"
 # message instead of a syntax error on a feature it does not have.
 rust-version = "1.100"
 description = "A terminal music app"
-authors = ["takashialpha <takashialpha@protonmail.com>"]
+authors = ["takashialpha <dev@takashialpha.com>"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/takashialpha/audium"
 keywords = ["music", "player", "tui", "terminal", "audio"]
