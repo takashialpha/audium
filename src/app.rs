@@ -1,17 +1,15 @@
-//! Application state and the event loop: what is playing, what has focus,
-//! and how each key changes them. Rendering reads this; it never mutates it.
+//! Application state: what is playing, what has focus, and how each key
+//! changes them. Rendering reads this; it never mutates it.
 
 use anyhow::Result;
 use rand::seq::SliceRandom;
-use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::{
-    cli::Cli,
     filepicker::{FilePicker, FilePickerOutcome},
+    keys::{KeyCode, KeyModifiers},
     library::{Library, PlaylistId, Track, TrackId},
     lyrics,
     modal::{
@@ -19,9 +17,8 @@ use crate::{
         SettingsState, TextInput, make_lyrics_textarea,
     },
     nav, numeric,
-    player::{PlayerEvent, PlayerHandle, resolve_duration, spawn_audio_thread},
+    player::{PlayerEvent, PlayerHandle, resolve_duration},
     settings::Settings,
-    ui,
     ui::layout::{Theme, console_theme_by_name, console_themes, theme_by_name, themes},
 };
 
@@ -323,7 +320,7 @@ impl AppState {
             let track = &self.queue[idx];
             let path = track.path.clone();
             self.now_playing = Some(idx);
-            self.track_duration = resolve_duration(&path);
+            self.track_duration = resolve_duration(track);
             // past the end (the file was replaced by a shorter one) the seek
             // would fail and play from 0:00 while the bar claimed otherwise
             let mut pos = Duration::from_secs(saved.position_secs);
@@ -345,11 +342,11 @@ impl AppState {
             return;
         }
         let path = self.queue[idx].path.clone();
-        self.player.play(path.clone());
+        self.player.play(path);
         self.now_playing = Some(idx);
         self.track_start = Some(Instant::now());
         self.seek_offset = Duration::ZERO;
-        self.track_duration = resolve_duration(&path);
+        self.track_duration = resolve_duration(&self.queue[idx]);
         if self.show_lyrics {
             self.lyrics_scroll = 0;
             self.refresh_lyrics_cache();
@@ -524,7 +521,7 @@ impl AppState {
     }
 
     /// Shows `message` now, or once the dialog on screen is dismissed.
-    fn notify(&mut self, message: impl Into<String>) {
+    pub fn notify(&mut self, message: impl Into<String>) {
         self.pending_notices.push_back(message.into());
         self.show_pending_notice();
     }
@@ -556,7 +553,7 @@ impl AppState {
 
     /// Whether the UI changes on its own right now -- the player bar's elapsed
     /// time and the synced-lyrics overlay both advance without any input.
-    const fn is_animating(&self) -> bool {
+    pub const fn is_animating(&self) -> bool {
         self.now_playing.is_some() && !self.player.is_paused
     }
 
@@ -1095,14 +1092,7 @@ impl AppState {
     }
 
     fn action_open_filepicker(&mut self) {
-        // the last import's folder, unless it has since gone away
-        let start = self
-            .last_import_dir
-            .clone()
-            .filter(|d| d.is_dir())
-            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
-            .unwrap_or_else(|| "/".into());
-        self.file_picker = Some(FilePicker::new(start));
+        self.file_picker = FilePicker::open(self.last_import_dir.clone());
     }
 
     fn action_open_menu(&mut self) {
@@ -1491,7 +1481,7 @@ impl AppState {
 
     // -- File import -------------------------------------------------------
 
-    fn import_file(&mut self, path: &std::path::Path) {
+    pub fn import_file(&mut self, path: &std::path::Path) {
         match self.library.add_file(path) {
             Ok((track, is_new)) => {
                 self.rebuild_filter_cache();
@@ -1545,114 +1535,4 @@ impl AppState {
         self.queue_cursor = 0;
         self.play_queue_index(0);
     }
-}
-// -- Entry point ------------------------------------------------------------
-
-pub fn run(cli: Cli) -> Result<()> {
-    // before anything is loaded, let alone written: a second instance has to
-    // be turned away while it still has nothing to save
-    let _instance = Library::lock_instance()?;
-    let mut library = Library::load()?;
-    let settings = Settings::load();
-
-    let initial_track: Option<(Track, bool)> = if let Some(file) = cli.file {
-        let result = library.add_file(&file)?;
-        Some(result)
-    } else {
-        None
-    };
-
-    let player = spawn_audio_thread(settings.default_volume)?;
-
-    let mut state = AppState::new(library, player, settings);
-
-    if let Some((track, is_new)) = initial_track {
-        // a file argument is an explicit "play this", so it beats the session
-        let msg = if is_new {
-            format!("\"{}\" added to library.", track.name)
-        } else {
-            format!("\"{}\" is already in the library.", track.name)
-        };
-        state.enqueue(track);
-        state.play_queue_index(0);
-        state.notify(msg);
-    } else if !state.settings.resume_playback {
-        // resume is off: forget whatever a previous run left behind
-        crate::state::PlaybackState::discard();
-    } else if let Some(saved) = crate::state::PlaybackState::load() {
-        state.restore_state(&saved);
-    }
-
-    let terminal = ratatui::init();
-    let result = event_loop(terminal, &mut state);
-    ratatui::restore();
-
-    // best effort on the way out: a failure here must not mask the loop's result
-    if state.settings.resume_playback {
-        let _ = state.snapshot_state().save();
-    }
-    result
-}
-
-fn event_loop(mut terminal: DefaultTerminal, state: &mut AppState) -> Result<()> {
-    /// How long to wait for input before looping again.
-    const POLL: Duration = Duration::from_millis(50);
-    /// Refresh rate while a track is playing, enough for a smooth elapsed
-    /// time without redrawing on every poll.
-    const PLAYBACK_REFRESH: Duration = Duration::from_millis(250);
-    /// How often the playback session is written out, so an unclean exit (a
-    /// crash, a SIGKILL, a closed terminal) loses at most this much position.
-    const STATE_SAVE: Duration = Duration::from_secs(5);
-
-    // drawing unconditionally would cost a full render 20 times a second
-    // forever, whatever the library size
-    let mut dirty = true;
-    let mut last_draw = Instant::now();
-    let mut last_state_save = Instant::now();
-    // the last snapshot actually written, so an idle session is not rewritten
-    // every tick. Seeded with the current one so the first tick is a no-op.
-    let mut saved_state = Some(state.snapshot_state());
-
-    loop {
-        // periodic autosave, but only when it differs from disk. That is what
-        // makes it cheap and complete at once: a paused player writes nothing,
-        // while a queue edit with nothing playing still counts as a change.
-        if state.settings.resume_playback && last_state_save.elapsed() >= STATE_SAVE {
-            let snapshot = state.snapshot_state();
-            if saved_state.as_ref() != Some(&snapshot) && snapshot.save().is_ok() {
-                saved_state = Some(snapshot);
-            }
-            last_state_save = Instant::now();
-        }
-
-        if state.tick() {
-            dirty = true;
-        }
-        if state.is_animating() && last_draw.elapsed() >= PLAYBACK_REFRESH {
-            dirty = true;
-        }
-
-        if dirty {
-            terminal.draw(|frame| ui::render(frame, state))?;
-            last_draw = Instant::now();
-            dirty = false;
-        }
-
-        if event::poll(POLL)? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    state.handle_key(key.code, key.modifiers);
-                    dirty = true;
-                }
-                // a resize invalidates the whole frame
-                Event::Resize(..) => dirty = true,
-                _ => {}
-            }
-        }
-
-        if state.should_quit {
-            break;
-        }
-    }
-    Ok(())
 }

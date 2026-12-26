@@ -16,7 +16,7 @@ m##"""##  ##    ##  ##    ##     ##     ##    ##  ## ## ##
 [![License](https://img.shields.io/crates/l/audium?style=flat-square&color=2E8B57&label=license&labelColor=161616&v=2)](LICENSE)
 [![Built With Ratatui](https://img.shields.io/badge/Built_With_Ratatui-000?logo=ratatui&logoColor=fff)](https://ratatui.rs/)
 
-[Features](#features) | [Installation](#installation) | [Usage](#usage) | [Building](#building-from-source) | [Library layout](#library-layout) | [Why audium?](#why-audium) | [TODO](#todo) | [Contributing](#contributing)
+[Features](#features) | [Installation](#installation) | [Usage](#usage) | [Building](#building-from-source) | [In a browser](#in-a-browser) | [Library layout](#library-layout) | [Why audium?](#why-audium) | [TODO](#todo) | [Contributing](#contributing)
 
 </div>
 
@@ -56,7 +56,7 @@ m##"""##  ##    ##  ##    ##     ##     ##    ##  ## ## ##
 
 ## Installation
 
-> **Linux only:** Audium is developed and tested exclusively on Linux. It may work on macOS or other POSIX-compatible systems, but support for those platforms is not provided.
+> **Linux only:** the `audium` command is developed and tested exclusively on Linux. It may work on macOS or other POSIX-compatible systems, but support for those platforms is not provided.
 
 ### Cargo
 
@@ -110,6 +110,26 @@ sudo pacman -S alsa-utils alsa-lib
 # Fedora
 sudo dnf install alsa-utils alsa-lib-devel
 ```
+
+---
+
+## In a browser
+
+audium is also a library, and built for `wasm32-wasip1` it runs inside a web page: the same app, drawn on a grid of characters in 16 colors. It is for people embedding it. There is no page in this repository, and the `audium` command does not need any of this.
+
+The page implements the `Host` trait (a screen, a player, somewhere to keep things), creates an `Audium`, and calls `frame` on every animation frame. [`examples/web.rs`](examples/web.rs) is the least that takes:
+
+```sh
+rustup target add wasm32-wasip1
+cargo build --example web --target wasm32-wasip1
+```
+
+No ALSA is needed for this build. A few things differ from the terminal:
+
+- **Sound:** the browser plays the songs, so which formats work is up to the browser. A file it cannot decode is reported when played, not when imported.
+- **Importing:** goes through the browser's own file dialog. A file with the name of a song already in the library is taken to be that song.
+- **Edits:** titles, artists, albums and lyrics are kept beside the index instead of being written into the song.
+- **Storage:** the page keeps the songs, the index and the settings, and decides where.
 
 ---
 

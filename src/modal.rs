@@ -1,6 +1,5 @@
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyModifiers},
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -9,6 +8,7 @@ use ratatui::{
     },
 };
 
+use crate::keys::{KeyCode, KeyModifiers};
 use crate::library::{PlaylistId, TrackId};
 use crate::numeric::usize_to_u16_saturating;
 use crate::settings::ColorMode;

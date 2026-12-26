@@ -5,3 +5,5 @@
 # kept at the stable of the day to match, and is raised alongside it.
 channel = "stable"
 components = ["rustfmt", "clippy"]
+# The browser build. On top of the machine's own target, which is always there.
+targets = ["wasm32-wasip1"]

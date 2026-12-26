@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::app::LoopMode;
-use crate::library::Library;
+use crate::storage;
 
 /// Bumped only if this file's shape changes incompatibly; a mismatch is
 /// treated as "no saved state", never an error.
@@ -58,8 +58,7 @@ impl PlaybackState {
     /// Loads saved state, or `None` if there is none, it cannot be read, or it
     /// is a version this build does not understand.
     pub fn load() -> Option<Self> {
-        let path = Library::find_state_file(STATE_FILE)?;
-        let raw = std::fs::read_to_string(path).ok()?;
+        let raw = storage::load_state(STATE_FILE)?;
         let state: Self = serde_json::from_str(&raw).ok()?;
         (state.version == STATE_VERSION).then_some(state)
     }
@@ -67,18 +66,12 @@ impl PlaybackState {
     /// Writes the snapshot atomically, like the index. Failure is non-fatal:
     /// losing resume state is no reason to interrupt playback or quitting.
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Library::place_state_file(STATE_FILE)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        storage::save_state(STATE_FILE, &serde_json::to_string_pretty(self)?)
     }
 
     /// Deletes any saved state, best effort. Used when resume is switched off,
     /// so a stale file cannot resurrect a session the user asked us to forget.
     pub fn discard() {
-        if let Some(path) = Library::find_state_file(STATE_FILE) {
-            let _ = std::fs::remove_file(path);
-        }
+        storage::discard_state(STATE_FILE);
     }
 }

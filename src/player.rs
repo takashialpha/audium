@@ -1,16 +1,24 @@
-//! The audio thread and its UI-side handle: commands go one way over a
-//! channel, events come back the other, so decoding never blocks the UI.
+//! Playing things. The UI has a handle, and commands go one way over a channel
+//! while events come back the other, so sound never blocks it.
+//!
+//! What is on the far end depends: a thread of our own on a machine, and in a
+//! page the page, which plays songs better than we could.
 
-use anyhow::{Context, Result};
-use rodio::Source;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 use std::{
-    fs::File,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
-    thread,
     time::Duration,
 };
+
+#[cfg(not(target_family = "wasm"))]
+mod native;
+#[cfg(target_family = "wasm")]
+mod web;
+
+#[cfg(not(target_family = "wasm"))]
+pub use native::{resolve_duration, spawn_audio_thread, validate_decodable};
+#[cfg(target_family = "wasm")]
+pub use web::{resolve_duration, validate_decodable};
 
 // -- Channel types ----------------------------------------------------------
 
@@ -29,6 +37,10 @@ pub enum PlayerCommand {
         generation: Generation,
     },
     Stop {
+        #[cfg_attr(
+            target_family = "wasm",
+            expect(dead_code, reason = "a page is only told to stop")
+        )]
         generation: Generation,
     },
     Pause,
@@ -176,194 +188,24 @@ impl Drop for PlayerHandle {
     }
 }
 
-// -- Audio thread -----------------------------------------------------------
+/// The far end of a [`PlayerHandle`]: commands to carry out, and where to
+/// report what came of them.
+pub struct PlayerEnd {
+    pub cmd_rx: Receiver<PlayerCommand>,
+    pub event_tx: Sender<PlayerEvent>,
+}
 
-/// Spawns the audio thread and returns its `PlayerHandle`. `default_volume`
-/// comes from `Settings`, so both sides start at the saved value with no
-/// post-init correction.
-pub fn spawn_audio_thread(default_volume: f32) -> Result<PlayerHandle> {
-    let volume = default_volume.clamp(VOLUME_MIN, VOLUME_MAX);
-
+/// A handle and the end that answers it, both starting at `volume`.
+pub fn channel(volume: f32) -> (PlayerHandle, PlayerEnd) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<PlayerCommand>();
     let (event_tx, event_rx) = mpsc::channel::<PlayerEvent>();
-
-    // opened on the *spawning* thread so errors propagate before the handoff
-    let mut sink = DeviceSinkBuilder::open_default_sink()
-        .context("could not open default audio output sink")?;
-    sink.log_on_drop(false);
-
-    thread::Builder::new()
-        .name("audium-audio".into())
-        .spawn(move || audio_thread_main(&sink, &cmd_rx, &event_tx, volume))?;
-
-    Ok(PlayerHandle {
+    let handle = PlayerHandle {
         cmd_tx,
         event_rx,
-        volume,
+        volume: volume.clamp(VOLUME_MIN, VOLUME_MAX),
         is_paused: false,
         playback_speed: 1.0,
         generation: 0,
-    })
-}
-
-/// Entry point for the audio thread.
-fn audio_thread_main(
-    sink: &MixerDeviceSink,
-    cmd_rx: &Receiver<PlayerCommand>,
-    event_tx: &Sender<PlayerEvent>,
-    default_volume: f32,
-) {
-    let player = Player::connect_new(sink.mixer());
-    player.set_volume(default_volume);
-    // speed lives on the Player, so a change applies in place: reopening the
-    // file to alter it would stutter
-    player.set_speed(1.0);
-
-    let mut track = TrackState {
-        stopped: true,
-        generation: 0,
     };
-
-    loop {
-        // Blocks for the next command, but only briefly: completion is polled,
-        // since rodio has no end-of-track callback. A command still lands the
-        // moment it is sent, unlike sleeping between non-blocking reads.
-        match cmd_rx.recv_timeout(COMPLETION_POLL) {
-            Ok(cmd) => handle_command(&player, cmd, &mut track, event_tx),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        }
-
-        // natural track completion
-        if !track.stopped && player.empty() {
-            track.stopped = true;
-            let _ = event_tx.send(PlayerEvent::TrackFinished(track.generation));
-        }
-    }
-}
-
-/// How often the audio thread checks whether the track has run out.
-const COMPLETION_POLL: Duration = Duration::from_millis(20);
-
-/// What the audio thread knows about the loaded track.
-struct TrackState {
-    /// Set when nothing should raise `TrackFinished`: stopped on purpose, or
-    /// never started because the file would not open.
-    stopped: bool,
-    /// Generation of the command that loaded it, echoed in its events.
-    generation: Generation,
-}
-
-// Opens and decodes an audio file; returns the source or a human-readable error.
-fn open_source(path: &std::path::Path) -> Result<Decoder<std::io::BufReader<File>>> {
-    let file =
-        File::open(path).with_context(|| format!("could not open \"{}\"", path.display()))?;
-    Decoder::try_from(file)
-        .map_err(|e| anyhow::Error::msg(format!("could not decode \"{}\": {e}", path.display())))
-}
-
-fn handle_command(
-    player: &Player,
-    cmd: PlayerCommand,
-    track: &mut TrackState,
-    event_tx: &Sender<PlayerEvent>,
-) {
-    match cmd {
-        PlayerCommand::Play {
-            path,
-            speed,
-            generation,
-        } => {
-            player.stop();
-            track.generation = generation;
-            match open_source(&path) {
-                Ok(source) => {
-                    track.stopped = false;
-                    player.set_speed(speed);
-                    player.append(source);
-                    player.play();
-                }
-                Err(e) => {
-                    // stopped=true suppresses a spurious TrackFinished, which
-                    // would auto-advance forever if every track were broken
-                    track.stopped = true;
-                    let _ = event_tx.send(PlayerEvent::Error(generation, e.to_string()));
-                }
-            }
-        }
-
-        PlayerCommand::Seek {
-            path,
-            position,
-            paused,
-            speed,
-            generation,
-        } => {
-            player.stop();
-            track.generation = generation;
-            match open_source(&path) {
-                Ok(mut source) => {
-                    track.stopped = false;
-                    // passed straight through: the Player applies speed to the
-                    // rate, not to the seek target
-                    let _ = source.try_seek(position);
-                    player.set_speed(speed);
-                    player.append(source);
-                    if paused {
-                        player.pause();
-                    } else {
-                        player.play();
-                    }
-                }
-                Err(e) => {
-                    track.stopped = true;
-                    let _ =
-                        event_tx.send(PlayerEvent::Error(generation, format!("Seek failed: {e}")));
-                }
-            }
-        }
-
-        PlayerCommand::Stop { generation } => {
-            track.stopped = true;
-            track.generation = generation;
-            player.stop();
-        }
-
-        PlayerCommand::Pause => {
-            player.pause();
-        }
-
-        PlayerCommand::Resume => {
-            player.play();
-        }
-
-        PlayerCommand::SetVolume(v) => {
-            player.set_volume(v.clamp(VOLUME_MIN, VOLUME_MAX));
-        }
-
-        PlayerCommand::SetSpeed(s) => {
-            player.set_speed(s);
-        }
-
-        PlayerCommand::Quit => {
-            player.stop();
-        }
-    }
-}
-
-// -- Duration resolution ----------------------------------------------------
-
-/// Checks that `path` opens and decodes, to reject a file (a CLI argument,
-/// say) before playback starts.
-pub fn validate_decodable(path: &std::path::Path) -> Result<()> {
-    open_source(path).map(|_| ())
-}
-
-/// Opens a file only to ask the decoder its total duration, for the progress
-/// bar. `None` when it cannot be determined, as for an MP3 with no Xing
-/// header.
-pub fn resolve_duration(path: &std::path::Path) -> Option<Duration> {
-    let file = File::open(path).ok()?;
-    let source = Decoder::try_from(file).ok()?;
-    source.total_duration()
+    (handle, PlayerEnd { cmd_rx, event_tx })
 }

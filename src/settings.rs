@@ -1,10 +1,9 @@
 //! User preferences: `settings.json` under `$XDG_CONFIG_HOME`, and the color
 //! mode that decides between the truecolor and console themes.
 
-use crate::library::Library;
-use anyhow::{Context, Result};
+use crate::storage;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::fs;
 
 /// How colors are chosen for the UI.
 ///
@@ -136,13 +135,10 @@ impl Default for Settings {
 impl Settings {
     const FILE: &'static str = "settings.json";
 
-    /// Loads settings from disk. Missing or corrupt -> `Default`, non-fatal:
+    /// Loads the saved settings. Missing or corrupt -> `Default`, non-fatal:
     /// the next save overwrites it.
     pub fn load() -> Self {
-        let Some(path) = Library::find_config_file(Self::FILE) else {
-            return Self::default();
-        };
-        let Ok(raw) = fs::read_to_string(&path) else {
+        let Some(raw) = storage::load_config(Self::FILE) else {
             return Self::default();
         };
         let mut settings: Self = serde_json::from_str(&raw).unwrap_or_default();
@@ -154,13 +150,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<()> {
-        let path = Library::place_config_file(Self::FILE)?;
-        let tmp = path.with_extension("json.tmp");
-        let raw = serde_json::to_string_pretty(self)?;
-        fs::write(&tmp, &raw).with_context(|| format!("writing settings to {}", tmp.display()))?;
-        fs::rename(&tmp, &path)
-            .with_context(|| format!("replacing settings at {}", path.display()))?;
-        Ok(())
+        storage::save_config(Self::FILE, &serde_json::to_string_pretty(self)?)
     }
 
     // -- Validated setters -------------------------------------------------

@@ -9,8 +9,8 @@ on a large change.
 just check
 ```
 
-This runs `just fmt`, `just lint` and `just test`, the same recipes CI calls,
-so a green local run is a green CI run. Run `just` on its own to list every
+This runs `just fmt`, `just lint`, `just web`, `just test` and `just deps`, the
+same recipes CI calls, so a green local run is a green CI run. Run `just` on its own to list every
 recipe. Install [just](https://github.com/casey/just) with your package manager
 or `cargo install just`.
 
@@ -20,7 +20,8 @@ recipe rather than spelling flags out in a workflow, so the two cannot drift.
 audium tracks the latest stable Rust, so new language features can be used the
 day they stabilise. `rust-toolchain.toml` pins the channel to `stable` and
 rustup fetches it for you; keep yours current with `rustup update stable`
-before blaming a build failure on the code.
+before blaming a build failure on the code. The same file asks for
+`wasm32-wasip1`, the target `just web` builds for.
 
 `rust-version` in `Cargo.toml` is the stable of the day, not a support floor.
 It is what makes `cargo install` fail with a readable message rather than a
@@ -104,7 +105,9 @@ single choice means nobody has to wonder why two exist.
 **The tags are the record; the index is a cache.** Metadata lives in the audio
 files' own tags, so a library survives audium being deleted and opens in any
 other player. The index only records which files exist and what the playlists
-hold: never add a field to it that could have been a tag.
+hold: never add a field to it that could have been a tag. The browser half is
+the one exception: it does not hold the songs, so there an edited tag is kept
+beside the index instead.
 
 **Identity is the filename.** That is what makes the index hand-editable and
 portable between machines. Nothing may key off an absolute path or an inode.
@@ -127,6 +130,34 @@ A module with children is `foo.rs` alongside a `foo/` directory; there are no
 rather than a copy: list navigation, numeric casts and the modal helpers are
 each defined once, which is why the same keys work in every list and every
 dialog has the same margins. A new list or dialog goes through them too.
+
+## Targets
+
+audium runs in a terminal on Linux and, as a library, in a browser page
+(`wasm32-wasip1`). It is one app, not two: what it does is shared, and only
+what it runs on differs.
+
+**Only four modules touch the machine:** `keys`, `storage`, `player` and
+`filepicker`. Each has a `native` half and a `web` half offering the same
+functions, and the parent module picks one. Nothing outside them may name
+crossterm, rodio, xdg, `std::fs` or a thread, or do something different by
+target; at most it marks a field that only one half reads, for the lints.
+Something new that needs the machine goes in one of the four, in both halves.
+
+**`native.rs` and `web.rs` only drive.** A terminal waits for keys in a loop;
+a page calls in once per frame and must never be kept waiting. What happens
+between two frames is in `session.rs`, once, for both.
+
+**The browser half asks and does not wait.** A page answers later, so requests
+are queued and passed on after the frame, and what comes back arrives as an
+event.
+
+**`unsafe` stays forbidden.** Calling into a page needs some, which is why
+`Host` is a trait: whoever embeds audium implements it, on their side.
+
+A dependency only one target needs goes under that target in `Cargo.toml`.
+`just lint` compiles the Linux half alone and `just web` the browser half
+alone, so run both; a change can pass one and break the other.
 
 ## UI conventions
 
@@ -182,4 +213,4 @@ Keep commits focused: a formatting sweep, a lint change and a behaviour change
 are three commits, not one. Say what a user would notice, and name the terminal
 you tested in. If it touches rendering, check a bare Linux console too: that is
 the path the ASCII glyphs and console themes exist for, and the one most easily
-broken without noticing.
+broken without noticing. A page is drawn the same way, in the same 16 colors.

@@ -1,11 +1,12 @@
+//! The library: the tracks, the playlists, and the index that remembers them.
+//! Where any of it is kept is [`crate::storage`]'s business.
+
 use anyhow::{Context, Result};
-use lofty::prelude::{Accessor, TaggedFileExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
+
+use crate::storage::{self, Import};
 
 // -- Identity ---------------------------------------------------------------
 
@@ -21,15 +22,6 @@ pub type PlaylistId = u64;
 /// path: [`Library::load`] sets a foreign version aside and re-scans the music
 /// directory, so only playlists have to be rebuilt by hand.
 const FORMAT_VERSION: u32 = 1;
-
-/// Basename of the index inside the data directory.
-///
-/// Must stay unique to this schema. A name shared with an incompatible format
-/// could be opened by something that cannot read it and half-loaded.
-const INDEX_FILE: &str = "audium.json";
-
-/// Basename of the single-instance lock, beside the index it protects.
-const LOCK_FILE: &str = "audium.lock";
 
 // -- Track ------------------------------------------------------------------
 
@@ -71,8 +63,8 @@ impl Track {
 
     /// Replaces the metadata fields from the file's own tags, falling back to
     /// the filename stem for the display name.
-    fn reload_metadata(&mut self) {
-        let tags = read_file_tags(&self.path);
+    pub fn reload_metadata(&mut self) {
+        let tags = storage::read_tags(&self.path);
         self.name = tags
             .as_ref()
             .and_then(|t| t.title.clone())
@@ -108,41 +100,12 @@ impl Track {
     }
 }
 
-// -- Tag reading ------------------------------------------------------------
-
-struct FileTags {
-    title: Option<String>,
-    artist: Option<String>,
-    album: Option<String>,
-    lyrics: Option<String>,
-    duration_secs: Option<u64>,
-}
-
 /// Builds a `Track` for `path`, reading metadata tags if available and
 /// falling back to the filename stem for the display name.
 fn track_from_file(id: TrackId, path: PathBuf) -> Track {
     let mut track = Track::at(id, path);
     track.reload_metadata();
     track
-}
-
-/// Reads every track's metadata from its file, in parallel: the tracks are
-/// disjoint and the reads are pure I/O, so there is no shared state to guard.
-fn load_metadata(tracks: &mut [Track]) {
-    if tracks.is_empty() {
-        return;
-    }
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let chunk = tracks.len().div_ceil(threads.max(1));
-    std::thread::scope(|s| {
-        for slice in tracks.chunks_mut(chunk) {
-            s.spawn(|| {
-                for t in slice {
-                    t.reload_metadata();
-                }
-            });
-        }
-    });
 }
 
 /// The index one step from `index` in the given direction, or `None` at the
@@ -156,145 +119,6 @@ fn neighbour(index: usize, down: bool, len: usize) -> Option<usize> {
         index.checked_add(1).filter(|&i| i < len)
     } else {
         index.checked_sub(1)
-    }
-}
-
-fn read_file_tags(path: &Path) -> Option<FileTags> {
-    use lofty::config::ParseOptions;
-    use lofty::file::AudioFile;
-    use lofty::probe::Probe;
-    let tagged = Probe::open(path)
-        .ok()?
-        .options(ParseOptions::new().read_cover_art(false))
-        .read()
-        .ok()?;
-
-    // from the container headers this probe already parsed: no decoding needed
-    let duration_secs = Some(tagged.properties().duration().as_secs()).filter(|&d| d > 0);
-
-    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
-        // no tags at all, but the length is still worth keeping
-        return Some(FileTags {
-            title: None,
-            artist: None,
-            album: None,
-            lyrics: None,
-            duration_secs,
-        });
-    };
-    let nonempty = |s: String| if s.is_empty() { None } else { Some(s) };
-    Some(FileTags {
-        title: tag
-            .title()
-            .map(std::borrow::Cow::into_owned)
-            .and_then(nonempty),
-        artist: tag
-            .artist()
-            .map(std::borrow::Cow::into_owned)
-            .and_then(nonempty),
-        album: tag
-            .album()
-            .map(std::borrow::Cow::into_owned)
-            .and_then(nonempty),
-        // Either key may hold them depending on the container; ID3v2 uses
-        // USLT, everything else the plain lyrics field.
-        lyrics: tag
-            .get_string(lofty::prelude::ItemKey::Lyrics)
-            .or_else(|| tag.get_string(lofty::prelude::ItemKey::UnsyncLyrics))
-            .map(ToString::to_string)
-            .and_then(nonempty),
-        duration_secs,
-    })
-}
-
-/// Writes the editable fields back into the file's own tags.
-///
-/// The file is the record and `audium.json` only caches it, so anything typed
-/// in the app has to reach the tags or the next rescan would restore the old
-/// values. Written into whichever tag the container treats as primary; for
-/// every format audium accepts that one holds all four fields.
-fn write_file_tags(
-    path: &Path,
-    name: &str,
-    artist: Option<&str>,
-    album: Option<&str>,
-    lyrics: Option<&str>,
-) -> Result<()> {
-    use lofty::config::{ParseOptions, WriteOptions};
-    use lofty::file::{AudioFile, TaggedFileExt};
-    use lofty::prelude::ItemKey;
-    use lofty::probe::Probe;
-    use lofty::tag::Tag;
-
-    // errors reach a dialog, so they name the file rather than its whole path
-    let file = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-
-    let mut tagged = Probe::open(path)
-        .with_context(|| format!("opening {file}"))?
-        .options(ParseOptions::new().read_cover_art(false))
-        .read()
-        .with_context(|| format!("reading tags from {file}"))?;
-
-    // a file with no tag still needs one to write into
-    if tagged.primary_tag_mut().is_none() {
-        let kind = tagged.primary_tag_type();
-        tagged.insert_tag(Tag::new(kind));
-    }
-    let Some(tag) = tagged.primary_tag_mut() else {
-        anyhow::bail!("{file} cannot hold tags");
-    };
-
-    tag.set_title(name.to_string());
-    set_or_clear(tag, ItemKey::TrackArtist, artist);
-    set_or_clear(tag, ItemKey::AlbumTitle, album);
-
-    // ID3v2 wants USLT, a separate lofty key; the wrong one is dropped silently
-    let lyrics_key = if tag.tag_type() == lofty::tag::TagType::Id3v2 {
-        ItemKey::UnsyncLyrics
-    } else {
-        ItemKey::Lyrics
-    };
-    set_or_clear(tag, lyrics_key, lyrics);
-
-    // Written to a copy and renamed, never edited in place. Growing a tag
-    // shifts everything after it, and the decoder may be streaming this very
-    // file: a rename leaves it reading the old inode, so playback survives. It
-    // is also what makes this crash-safe, since an interrupted copy leaves the
-    // original untouched. The `.tmp` suffix keeps the scratch file out of
-    // `is_audio`, so a leftover one is never imported.
-    let tmp = path.with_extension("audium-tag.tmp");
-    let write_via_tmp = || -> Result<()> {
-        fs::copy(path, &tmp).with_context(|| format!("copying {file} to write its tags"))?;
-        tagged
-            .save_to_path(&tmp, WriteOptions::default())
-            .with_context(|| format!("writing tags to {file}"))?;
-        fs::rename(&tmp, path).with_context(|| format!("replacing {file}"))?;
-        Ok(())
-    };
-
-    let result = write_via_tmp();
-    if result.is_err() {
-        // best effort: the original is already intact, this only tidies up
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-/// Sets a tag item, or removes it when the value is empty: leaving the old
-/// text in place would make clearing a field in the app look like it worked
-/// until the next rescan put it back.
-fn set_or_clear(tag: &mut lofty::tag::Tag, key: lofty::prelude::ItemKey, value: Option<&str>) {
-    use lofty::tag::{ItemValue, TagItem};
-    match value.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(v) => {
-            tag.insert(TagItem::new(key, ItemValue::Text(v.to_string())));
-        }
-        None => {
-            tag.remove_key(key);
-        }
     }
 }
 
@@ -398,117 +222,14 @@ struct VersionPeek {
 }
 
 impl Library {
-    // -- Filesystem paths -------------------------------------------------
-
-    /// `$XDG_DATA_HOME/audium` -- the index and the imported audio files.
-    pub fn data_dir() -> Result<PathBuf> {
-        Self::xdg()
-            .create_data_directory("")
-            .context("could not determine data directory")
-    }
-
-    /// The XDG base directories for audium, used for every path we touch.
-    fn xdg() -> xdg::BaseDirectories {
-        xdg::BaseDirectories::with_prefix("audium")
-    }
-
-    /// Highest-priority existing copy of a config file: `$XDG_CONFIG_HOME`
-    /// first, then each entry of `$XDG_CONFIG_DIRS`, so a distribution or
-    /// sysadmin can ship defaults under `/etc/xdg/audium/`.
-    ///
-    /// Returns `None` when no copy exists anywhere; creates nothing.
-    pub fn find_config_file(name: &str) -> Option<PathBuf> {
-        Self::xdg().find_config_file(name)
-    }
-
-    /// Highest-priority existing copy of a state file, or `None`. Playback
-    /// position and the queue are losable, so they live under
-    /// `$XDG_STATE_HOME`, apart from data and preferences.
-    pub fn find_state_file(name: &str) -> Option<PathBuf> {
-        Self::xdg().find_state_file(name)
-    }
-
-    /// Where a state file is written: `$XDG_STATE_HOME/audium`. Creates the
-    /// directory if needed.
-    pub fn place_state_file(name: &str) -> Result<PathBuf> {
-        Self::xdg()
-            .place_state_file(name)
-            .context("could not determine state directory")
-    }
-
-    /// Where a config file is *written*: always `$XDG_CONFIG_HOME/audium`,
-    /// never a system directory. Creates the directory if needed.
-    pub fn place_config_file(name: &str) -> Result<PathBuf> {
-        Self::xdg()
-            .place_config_file(name)
-            .context("could not determine config directory")
-    }
-
-    pub fn music_dir() -> Result<PathBuf> {
-        Ok(Self::data_dir()?.join("music"))
-    }
-
-    fn index_path() -> Result<PathBuf> {
-        Ok(Self::data_dir()?.join(INDEX_FILE))
-    }
-
-    /// Claims the library for this process, or fails if another audium holds
-    /// it. Keep the returned file alive for as long as the library is in use.
-    ///
-    /// The index, the session state and the settings are each rewritten whole
-    /// by whoever saves last, so two instances would silently undo each
-    /// other's playlist edits. One instance at a time is the simple fix. The
-    /// lock is advisory and the kernel drops it when the process exits, so a
-    /// crash cannot leave a stale lock behind, and the file's contents are
-    /// never read.
-    pub fn lock_instance() -> Result<fs::File> {
-        let path = Self::data_dir()?.join(LOCK_FILE);
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)
-            .with_context(|| format!("opening the lock file at {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(fs::TryLockError::WouldBlock) => {
-                anyhow::bail!("audium is already running; close it before starting another")
-            }
-            Err(fs::TryLockError::Error(e)) => {
-                Err(anyhow::Error::new(e)).with_context(|| format!("locking {}", path.display()))
-            }
-        }
-    }
-
     // -- Persistence ------------------------------------------------------
 
-    /// Loads (or creates) the index from `$XDG_DATA_HOME/audium/audium.json`.
+    /// Loads the library, or creates an empty one.
     /// Silently prunes tracks whose files have been deleted externally.
     pub fn load() -> Result<Self> {
-        fs::create_dir_all(Self::data_dir()?)?;
-        let music_dir = Self::music_dir()?;
-        fs::create_dir_all(&music_dir)?;
-
-        let index = Self::index_path()?;
-        let (file, reset) = Self::read_index(&index)?;
+        let present = storage::songs()?;
+        let (file, reset) = Self::read_index()?;
         let mut changed = reset;
-
-        // lossy filename -> real path. Matching on the lossy name keeps the
-        // index valid JSON (a non-UTF-8 name cannot be a JSON string) while the
-        // path keeps the real bytes, so such a file round-trips instead of
-        // looking missing and being re-imported every launch.
-        let mut present: FxHashMap<String, PathBuf> = FxHashMap::default();
-        if let Ok(entries) = fs::read_dir(&music_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file()
-                    && crate::filepicker::is_audio(&path)
-                    && let Some(name) = path.file_name()
-                {
-                    present.insert(name.to_string_lossy().into_owned(), path);
-                }
-            }
-        }
 
         // The library's order is whatever the index lists (that still exists),
         // followed by any present file the index does not mention.
@@ -541,7 +262,7 @@ impl Library {
             let path = present
                 .get(&name)
                 .cloned()
-                .unwrap_or_else(|| music_dir.join(&name));
+                .map_or_else(|| storage::song_path(&name), Ok)?;
             let id = next_track_id;
             next_track_id += 1;
             by_name.insert(name, id);
@@ -549,7 +270,7 @@ impl Library {
         }
 
         // the index carries no metadata, so read it from every file now
-        load_metadata(&mut tracks);
+        storage::load_metadata(&mut tracks);
 
         let mut next_playlist_id: PlaylistId = 1;
         let playlists: Vec<Playlist> = file
@@ -598,21 +319,17 @@ impl Library {
     /// A foreign version or a corrupt file is renamed, never migrated or
     /// deleted, so the old copy stays for hand recovery. Returns the index and
     /// whether a reset happened, which tells the caller to rewrite it.
-    fn read_index(index: &Path) -> Result<(IndexFile, bool)> {
-        if !index.exists() {
+    fn read_index() -> Result<(IndexFile, bool)> {
+        let Some(raw) = storage::read_index()? else {
             return Ok((IndexFile::default(), false));
-        }
-        let raw = fs::read_to_string(index)
-            .with_context(|| format!("reading library index at {}", index.display()))?;
+        };
         if let Ok(file) = serde_json::from_str::<IndexFile>(&raw)
             && file.version == FORMAT_VERSION
         {
             return Ok((file, false));
         }
         let version = serde_json::from_str::<VersionPeek>(&raw).map_or(0, |v| v.version);
-        let aside = index.with_extension(format!("v{version}.json"));
-        fs::rename(index, &aside)
-            .with_context(|| format!("setting aside an unreadable index at {}", aside.display()))?;
+        storage::set_index_aside(version)?;
         Ok((IndexFile::default(), true))
     }
 
@@ -635,14 +352,7 @@ impl Library {
                 .collect(),
         };
 
-        let index = Self::index_path()?;
-        let tmp = index.with_extension("json.tmp");
-        let raw = serde_json::to_string_pretty(&file)?;
-        fs::write(&tmp, &raw)
-            .with_context(|| format!("writing library index to {}", tmp.display()))?;
-        fs::rename(&tmp, &index)
-            .with_context(|| format!("replacing library index at {}", index.display()))?;
-        Ok(())
+        storage::save_index(&serde_json::to_string_pretty(&file)?)
     }
 
     // -- Track management -------------------------------------------------
@@ -653,58 +363,10 @@ impl Library {
         crate::player::validate_decodable(source)
             .with_context(|| format!("cannot import \"{}\"", source.display()))?;
 
-        let music_dir = Self::music_dir()?;
-
-        let filename = source.file_name().context("source path has no filename")?;
-        let default_dest = music_dir.join(filename);
-
-        // already at the default destination and registered: nothing to do
-        if default_dest.exists() {
-            let dest_canon = default_dest.canonicalize().ok();
-            if let Some(existing) = self
-                .tracks
-                .iter()
-                .find(|t| t.path.canonicalize().ok() == dest_canon)
-            {
-                return Ok((existing.clone(), false));
-            }
-        }
-
-        // or registered under a different name inside the music directory
-        let source_canon = source.canonicalize().ok();
-        if source_canon.is_some()
-            && let Some(existing) = self
-                .tracks
-                .iter()
-                .find(|t| t.path.canonicalize().ok() == source_canon)
-        {
-            return Ok((existing.clone(), false));
-        }
-
-        // a *different* file holds the default path: pick a free name
-        let dest = if default_dest.exists() {
-            let stem = default_dest
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("track");
-            let ext = default_dest
-                .extension()
-                .and_then(|s| s.to_str())
-                .map_or_default(|e| format!(".{e}"));
-            let mut i = 1u32;
-            loop {
-                let candidate = music_dir.join(format!("{stem}-{i}{ext}"));
-                if !candidate.exists() {
-                    break candidate;
-                }
-                i += 1;
-            }
-        } else {
-            default_dest
+        let dest = match storage::import(source, &self.tracks)? {
+            Import::Known(track) => return Ok((track, false)),
+            Import::New(path) => path,
         };
-
-        fs::copy(source, &dest)
-            .with_context(|| format!("copying {} -> {}", source.display(), dest.display()))?;
 
         let id = self.next_track_id;
         self.next_track_id += 1;
@@ -733,7 +395,7 @@ impl Library {
         for pl in &mut self.playlists {
             pl.tracks.retain(|&tid| tid != id);
         }
-        let _ = fs::remove_file(&path);
+        storage::remove_song(&path);
         self.save()
     }
 
@@ -771,7 +433,7 @@ impl Library {
             t.lyrics.clone(),
         );
         self.save()?;
-        write_file_tags(
+        storage::write_tags(
             &path,
             &name,
             artist.as_deref(),
@@ -800,7 +462,7 @@ impl Library {
             t.lyrics.clone(),
         );
         self.save()?;
-        write_file_tags(
+        storage::write_tags(
             &path,
             &name,
             artist.as_deref(),

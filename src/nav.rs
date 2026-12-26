@@ -1,7 +1,7 @@
 //! Shared list-navigation keymap. Every scrollable list routes cursor
 //! movement through [`list_move`], so the keys behave the same everywhere.
 
-use ratatui::crossterm::event::KeyCode;
+use crate::keys::KeyCode;
 
 /// Rows moved by `PageUp` / `PageDown`.
 pub const PAGE: usize = 10;

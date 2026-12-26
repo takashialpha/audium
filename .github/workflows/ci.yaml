@@ -48,6 +48,30 @@ jobs:
       - name: Clippy
         run: just lint
 
+  web:
+    name: Browser build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-wasip1
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      # no ALSA here: the browser plays the sound
+      - name: Clippy and link
+        run: just web
+
   deps:
     name: Unused dependencies
     runs-on: ubuntu-latest

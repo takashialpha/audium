@@ -26,6 +26,10 @@ pub struct Theme {
     pub text_dim: Color,
     pub now_playing: Color,
     pub danger: Color,
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "for the import dialog, which a page has not got")
+    )]
     pub dir_col: Color,
     pub vol_empty: Color,
     pub transparent: bool,
@@ -55,6 +59,10 @@ pub struct Glyphs {
     /// Music note (lyrics title, file-picker audio entries).
     pub note: &'static str,
     /// Directory marker in the file picker's title.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "for the import dialog, which a page has not got")
+    )]
     pub folder: &'static str,
     /// Playback-speed multiplier sign.
     pub times: &'static str,

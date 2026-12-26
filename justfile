@@ -22,7 +22,7 @@ build target="":
     fi
 
 # everything CI runs
-check: fmt lint test deps
+check: fmt lint web test deps
 
 # check formatting
 fmt:
@@ -31,6 +31,12 @@ fmt:
 # lint with the crate's own strict lint set
 lint:
     cargo clippy --all-targets -- -D warnings
+
+# lint and link the browser build, which no other recipe compiles
+web:
+    cargo clippy --lib --examples --target wasm32-wasip1 -- -D warnings
+    # Clippy never links, and a dependency missing a feature only fails there.
+    cargo build --example web --target wasm32-wasip1
 
 # run the tests (see CONTRIBUTING.md for why there are so few)
 test:

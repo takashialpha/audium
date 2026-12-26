@@ -1,21 +1,9 @@
-mod app;
-mod cli;
-mod filepicker;
-mod library;
-mod lyrics;
-mod modal;
-mod nav;
-mod numeric;
-mod player;
-mod settings;
-mod state;
-mod ui;
+//! The audium command. Everything it does is in the library beside it.
 
-use anyhow::Result;
-use clap::Parser;
-use cli::Cli;
+#[cfg(target_family = "wasm")]
+compile_error!("there is no audium command for the web, only the library: build with --lib");
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-    app::run(cli)
+#[cfg(not(target_family = "wasm"))]
+fn main() -> anyhow::Result<()> {
+    audium::run()
 }
