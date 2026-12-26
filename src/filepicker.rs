@@ -1,3 +1,6 @@
+//! The import dialog: a directory browser that lists folders and the audio
+//! files audium can decode, nothing else.
+
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
@@ -102,15 +105,32 @@ impl FilePicker {
         self.entries.get(self.cursor)
     }
 
-    fn enter_dir(&mut self) -> bool {
-        if let Some(entry) = self.selected()
-            && entry.is_dir
-        {
+    fn enter_dir(&mut self) {
+        let Some(entry) = self.selected() else {
+            return;
+        };
+        if !entry.is_dir {
+            return;
+        }
+        if entry.name == ".." {
+            self.go_up();
+        } else {
             self.current_dir = entry.path.clone();
             self.refresh();
-            return true;
         }
-        false
+    }
+
+    /// Moves to the parent directory with the cursor on the folder just left,
+    /// so stepping back out of the wrong album does not lose your place.
+    fn go_up(&mut self) {
+        let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        let left = std::mem::replace(&mut self.current_dir, parent);
+        self.refresh();
+        if let Some(pos) = self.entries.iter().position(|e| e.is_dir && e.path == left) {
+            self.cursor = pos;
+        }
     }
 
     pub fn handle_key(&mut self, code: KeyCode) -> FilePickerOutcome {
@@ -130,6 +150,10 @@ impl FilePicker {
                 } else {
                     FilePickerOutcome::Continue
                 }
+            }
+            KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
+                self.go_up();
+                FilePickerOutcome::Continue
             }
             KeyCode::Esc | KeyCode::Char('q') => FilePickerOutcome::Dismissed,
             _ => FilePickerOutcome::Continue,
@@ -175,6 +199,7 @@ pub fn render_filepicker(frame: &mut Frame<'_>, picker: &FilePicker, theme: &The
 
     let hints = [
         hint("Enter", "open/select"),
+        hint("Bksp", "up"),
         hint("j/k", "navigate"),
         hint("Esc", "cancel"),
     ];

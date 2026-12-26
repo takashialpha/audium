@@ -28,6 +28,9 @@ const FORMAT_VERSION: u32 = 1;
 /// could be opened by something that cannot read it and half-loaded.
 const INDEX_FILE: &str = "audium.json";
 
+/// Basename of the single-instance lock, beside the index it protects.
+const LOCK_FILE: &str = "audium.lock";
+
 // -- Track ------------------------------------------------------------------
 
 /// A single audio file registered in the library.
@@ -145,6 +148,10 @@ fn load_metadata(tracks: &mut [Track]) {
 /// The index one step from `index` in the given direction, or `None` at the
 /// end: a refused move must leave the cursor where it is, not clamp to itself.
 fn neighbour(index: usize, down: bool, len: usize) -> Option<usize> {
+    // a stale cursor past the end must be refused too: `swap` would panic
+    if index >= len {
+        return None;
+    }
     if down {
         index.checked_add(1).filter(|&i| i < len)
     } else {
@@ -291,6 +298,20 @@ fn set_or_clear(tag: &mut lofty::tag::Tag, key: lofty::prelude::ItemKey, value: 
     }
 }
 
+/// Whether two texts hold the same lines. The lyrics editor splits on lines
+/// and rejoins with `\n`, so CRLF endings or a trailing newline would
+/// otherwise read as an edit nobody made.
+fn same_lines(a: Option<&str>, b: Option<&str>) -> bool {
+    fn lines(s: &str) -> impl Iterator<Item = &str> {
+        s.lines().map(|l| l.trim_end_matches('\r'))
+    }
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => lines(a).eq(lines(b)),
+        _ => false,
+    }
+}
+
 // -- Playlist ---------------------------------------------------------------
 
 /// A user-created, named, ordered collection of tracks. The full library is
@@ -429,6 +450,34 @@ impl Library {
 
     fn index_path() -> Result<PathBuf> {
         Ok(Self::data_dir()?.join(INDEX_FILE))
+    }
+
+    /// Claims the library for this process, or fails if another audium holds
+    /// it. Keep the returned file alive for as long as the library is in use.
+    ///
+    /// The index, the session state and the settings are each rewritten whole
+    /// by whoever saves last, so two instances would silently undo each
+    /// other's playlist edits. One instance at a time is the simple fix. The
+    /// lock is advisory and the kernel drops it when the process exits, so a
+    /// crash cannot leave a stale lock behind, and the file's contents are
+    /// never read.
+    pub fn lock_instance() -> Result<fs::File> {
+        let path = Self::data_dir()?.join(LOCK_FILE);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("opening the lock file at {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(fs::TryLockError::WouldBlock) => {
+                anyhow::bail!("audium is already running; close it before starting another")
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                Err(anyhow::Error::new(e)).with_context(|| format!("locking {}", path.display()))
+            }
+        }
     }
 
     // -- Persistence ------------------------------------------------------
@@ -705,6 +754,11 @@ impl Library {
         let Some(t) = self.tracks.iter_mut().find(|t| t.id == id) else {
             return Ok(());
         };
+        // closing the editor untouched must not rewrite the file: that copies
+        // the whole track and bumps its mtime, which sync tools then re-upload
+        if t.name == name && t.artist == artist && t.album == album {
+            return Ok(());
+        }
         t.name = name;
         t.artist = artist;
         t.album = album;
@@ -732,6 +786,10 @@ impl Library {
         let Some(t) = self.tracks.iter_mut().find(|t| t.id == id) else {
             return Ok(());
         };
+        // unchanged: see `update_track_metadata`
+        if same_lines(t.lyrics.as_deref(), lyrics.as_deref()) {
+            return Ok(());
+        }
         t.lyrics = lyrics;
 
         let (path, name, artist, album, lyrics) = (

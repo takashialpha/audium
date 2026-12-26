@@ -184,6 +184,32 @@ impl TextArea {
         self.cursor_col = 0;
     }
 
+    /// Moves the cursor `rows` lines up or down, clamped to the text.
+    pub fn move_rows(&mut self, rows: usize, down: bool) {
+        let last = self.lines.len().saturating_sub(1);
+        self.cursor_row = if down {
+            self.cursor_row.saturating_add(rows).min(last)
+        } else {
+            self.cursor_row.saturating_sub(rows)
+        };
+        self.cursor_col = clamp_col(&self.lines[self.cursor_row], self.cursor_col);
+    }
+
+    /// Puts `stamp` at the start of the cursor's line, replacing any stamp
+    /// already there, then moves to the next line. Pressed in time with the
+    /// music, it syncs the lyrics one line per tap.
+    pub fn stamp_line(&mut self, stamp: &str) {
+        let line = &self.lines[self.cursor_row];
+        let stamped = format!("{stamp}{}", crate::lyrics::without_stamps(line));
+        self.lines[self.cursor_row] = stamped;
+        if self.cursor_row + 1 < self.lines.len() {
+            self.cursor_row += 1;
+            self.cursor_col = 0;
+        } else {
+            self.cursor_col = self.lines[self.cursor_row].len();
+        }
+    }
+
     pub fn move_line_end(&mut self) {
         self.cursor_col = self.lines[self.cursor_row].len();
     }
@@ -296,6 +322,8 @@ pub enum Modal {
     /// Multi-line editor for raw LRC (or plain) lyrics text.
     EditLyrics {
         track_id: TrackId,
+        /// Shown in the title, so it is clear whose lyrics these are.
+        track_name: String,
         textarea: LyricsTextArea,
     },
 }
@@ -634,6 +662,8 @@ fn handle_edit_lyrics_key(
         KeyCode::Right => textarea.move_right(),
         KeyCode::Home => textarea.move_line_start(),
         KeyCode::End => textarea.move_line_end(),
+        KeyCode::PageUp => textarea.move_rows(crate::nav::PAGE, false),
+        KeyCode::PageDown => textarea.move_rows(crate::nav::PAGE, true),
         KeyCode::Char(c) => textarea.insert_char(c),
         _ => {}
     }
@@ -772,16 +802,29 @@ impl Modal {
                 original_name,
             } => handle_edit_metadata_key(code, *track_id, fields, active_field, original_name),
 
-            Self::EditLyrics { track_id, textarea } => {
-                handle_edit_lyrics_key(code, *track_id, textarea)
-            }
+            Self::EditLyrics {
+                track_id, textarea, ..
+            } => handle_edit_lyrics_key(code, *track_id, textarea),
         }
     }
 }
 
 // -- Rendering --------------------------------------------------------------
 
-pub fn render_modal(frame: &mut Frame<'_>, modal: &Modal, theme: &Theme) {
+/// The track that is loaded and how far into it playback is, for the dialogs
+/// that follow the music: the lyrics editor stamps lines with it.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaybackClock {
+    pub track_id: TrackId,
+    pub elapsed: std::time::Duration,
+}
+
+pub fn render_modal(
+    frame: &mut Frame<'_>,
+    modal: &Modal,
+    clock: Option<PlaybackClock>,
+    theme: &Theme,
+) {
     match modal {
         Modal::Notify { message } => render_notification(frame, "Notice", message, theme),
         Modal::Help { scroll } => render_help(frame, *scroll, theme),
@@ -829,7 +872,15 @@ pub fn render_modal(frame: &mut Frame<'_>, modal: &Modal, theme: &Theme) {
             active_field,
             ..
         } => render_edit_metadata(frame, fields, *active_field, theme),
-        Modal::EditLyrics { textarea, .. } => render_edit_lyrics(frame, textarea, theme),
+        Modal::EditLyrics {
+            track_id,
+            track_name,
+            textarea,
+        } => {
+            // only this track's clock means anything to its lyrics
+            let elapsed = clock.filter(|c| c.track_id == *track_id).map(|c| c.elapsed);
+            render_edit_lyrics(frame, textarea, track_name, elapsed, theme);
+        }
     }
 }
 
@@ -951,7 +1002,7 @@ pub fn render_hints(frame: &mut Frame<'_>, area: Rect, hints: &[Hint<'_>], theme
 
 /// Rows `text` occupies once wrapped to `width`, so a dialog is sized from
 /// its message rather than a fixed guess. Greedy, matching `Paragraph`.
-fn wrapped_height(text: &str, width: usize) -> u16 {
+pub fn wrapped_height(text: &str, width: usize) -> u16 {
     if width == 0 {
         return 1;
     }
@@ -1235,7 +1286,14 @@ const HELP: &[HelpSection] = &[
             ("+ / -", "Volume up / down"),
             ("[ / ]", "Speed down / up"),
             ("l", "Cycle loop mode"),
-            ("y", "Lyrics overlay"),
+        ],
+    },
+    HelpSection {
+        title: "Lyrics",
+        keys: &[
+            ("y", "Show / hide the overlay"),
+            ("e", "Edit them (from the overlay)"),
+            ("Tab", "Stamp the line (in the editor)"),
         ],
     },
     HelpSection {
@@ -1934,24 +1992,41 @@ pub fn make_lyrics_textarea(raw: &str) -> LyricsTextArea {
     TextArea::from_text(raw)
 }
 
-fn render_edit_lyrics(frame: &mut Frame<'_>, textarea: &TextArea, theme: &Theme) {
+fn render_edit_lyrics(
+    frame: &mut Frame<'_>,
+    textarea: &TextArea,
+    track_name: &str,
+    elapsed: Option<std::time::Duration>,
+    theme: &Theme,
+) {
     let area = frame.area();
     let width = area.width.saturating_sub(8).max(40);
     let height = area.height.saturating_sub(4).max(12);
     let rect = centered_rect(width, height, area);
     frame.render_widget(Clear, rect);
 
-    let block = modal_block("Edit Lyrics", theme);
+    // the title's own spaces, corners and a cell of air each side
+    let title = truncate(
+        &format!("Lyrics {} {track_name}", theme.glyphs().divider),
+        usize::from(rect.width.saturating_sub(6)),
+    );
+    let block = modal_block(&title, theme);
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
-    let hints = [
-        hint("arrows", "navigate"),
+    // stamping is only offered while this track plays: any other clock would
+    // put the wrong times on its lines
+    let stamp = elapsed.map(|e| format!("stamp {}", crate::lyrics::format_stamp(e)));
+    let mut hints = vec![hint("arrows", "navigate")];
+    if let Some(stamp) = &stamp {
+        hints.push(hint("Tab", stamp));
+    }
+    hints.extend([
+        hint("PgUp/PgDn", "page"),
         hint("Home/End", "line start/end"),
         hint("Enter", "new line"),
-        hint("Backspace", "delete"),
         hint("Esc", "save"),
-    ];
+    ]);
     let hint_h = hint_height(&hints, inner.width as usize, theme);
 
     let splits = Layout::default()
@@ -1965,12 +2040,14 @@ fn render_edit_lyrics(frame: &mut Frame<'_>, textarea: &TextArea, theme: &Theme)
         .split(inner);
 
     // not a keybinding, so it sits above the footer rather than inside it
+    let note = if stamp.is_some() {
+        "synced lyrics: press Tab as each line starts to stamp it"
+    } else {
+        "synced lyrics: prefix a line with [mm:ss.xx], or play the track and tap Tab"
+    };
     frame.render_widget(
-        Paragraph::new(Span::styled(
-            "synced lyrics: prefix a line with [mm:ss.xx]",
-            Style::default().fg(theme.subtle),
-        ))
-        .alignment(Alignment::Center),
+        Paragraph::new(Span::styled(note, Style::default().fg(theme.subtle)))
+            .alignment(Alignment::Center),
         splits[2],
     );
     render_hints(frame, splits[3], &hints, theme);

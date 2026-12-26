@@ -1,3 +1,6 @@
+//! The audio thread and its UI-side handle: commands go one way over a
+//! channel, events come back the other, so decoding never blocks the UI.
+
 use anyhow::{Context, Result};
 use rodio::Source;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
@@ -11,14 +14,23 @@ use std::{
 
 // -- Channel types ----------------------------------------------------------
 
+/// Which load of a track an event belongs to. Bumped by every command that
+/// replaces what is playing, so an event the audio thread raised for the old
+/// track, still in the channel when the UI moved on, can be told apart and
+/// ignored instead of skipping or halting the new one.
+pub type Generation = u64;
+
 /// Commands sent from the UI thread to the audio thread.
 #[derive(Debug)]
 pub enum PlayerCommand {
     Play {
         path: PathBuf,
         speed: f32,
+        generation: Generation,
     },
-    Stop,
+    Stop {
+        generation: Generation,
+    },
     Pause,
     Resume,
     /// Seek to an absolute position. `paused` says whether to stay paused
@@ -28,6 +40,7 @@ pub enum PlayerCommand {
         position: Duration,
         paused: bool,
         speed: f32,
+        generation: Generation,
     },
     SetVolume(f32),
     /// Change playback speed without restarting the decoder, so it takes
@@ -36,13 +49,14 @@ pub enum PlayerCommand {
     Quit,
 }
 
-/// Events sent from the audio thread back to the UI thread.
+/// Events sent from the audio thread back to the UI thread, each tagged with
+/// the [`Generation`] of the command whose track raised it.
 #[derive(Debug)]
 pub enum PlayerEvent {
     /// Playback of the current track finished naturally (not via Stop).
-    TrackFinished,
+    TrackFinished(Generation),
     /// A file could not be opened / decoded; carries a human-readable reason.
-    Error(String),
+    Error(Generation, String),
 }
 
 // -- Volume constants -------------------------------------------------------
@@ -65,6 +79,8 @@ pub struct PlayerHandle {
     pub is_paused: bool,
     /// Current playback speed multiplier, sent with every Play/Seek command.
     pub playback_speed: f32,
+    /// Generation of the last command that replaced the track.
+    generation: Generation,
 }
 
 impl PlayerHandle {
@@ -73,17 +89,31 @@ impl PlayerHandle {
         let _ = self.cmd_tx.send(cmd);
     }
 
+    /// Whether an event belongs to the track loaded now, rather than to one
+    /// replaced since it was raised.
+    pub const fn is_current(&self, generation: Generation) -> bool {
+        generation == self.generation
+    }
+
+    const fn next_generation(&mut self) -> Generation {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
     pub fn play(&mut self, path: PathBuf) {
         self.is_paused = false;
+        let generation = self.next_generation();
         self.send(PlayerCommand::Play {
             path,
             speed: self.playback_speed,
+            generation,
         });
     }
 
     pub fn stop(&mut self) {
         self.is_paused = false;
-        self.send(PlayerCommand::Stop);
+        let generation = self.next_generation();
+        self.send(PlayerCommand::Stop { generation });
     }
 
     pub fn pause(&mut self) {
@@ -99,12 +129,15 @@ impl PlayerHandle {
     /// Seek to `position` in the current track. Takes the path because the
     /// audio thread reopens the file for a fresh decoder. Leaves `is_paused`
     /// to the caller.
-    pub fn seek(&self, path: PathBuf, position: Duration, paused: bool) {
+    pub fn seek(&mut self, path: PathBuf, position: Duration, paused: bool) {
+        // a seek reloads the track, so the old load's end is stale too
+        let generation = self.next_generation();
         self.send(PlayerCommand::Seek {
             path,
             position,
             paused,
             speed: self.playback_speed,
+            generation,
         });
     }
 
@@ -169,6 +202,7 @@ pub fn spawn_audio_thread(default_volume: f32) -> Result<PlayerHandle> {
         volume,
         is_paused: false,
         playback_speed: 1.0,
+        generation: 0,
     })
 }
 
@@ -185,28 +219,39 @@ fn audio_thread_main(
     // file to alter it would stutter
     player.set_speed(1.0);
 
-    let mut stopped_explicitly = true;
+    let mut track = TrackState {
+        stopped: true,
+        generation: 0,
+    };
 
     loop {
-        // drain pending commands, non-blocking
-        loop {
-            match cmd_rx.try_recv() {
-                Ok(cmd) => {
-                    handle_command(&player, cmd, &mut stopped_explicitly, event_tx);
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return,
-            }
+        // Blocks for the next command, but only briefly: completion is polled,
+        // since rodio has no end-of-track callback. A command still lands the
+        // moment it is sent, unlike sleeping between non-blocking reads.
+        match cmd_rx.recv_timeout(COMPLETION_POLL) {
+            Ok(cmd) => handle_command(&player, cmd, &mut track, event_tx),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
 
         // natural track completion
-        if !stopped_explicitly && player.empty() {
-            stopped_explicitly = true;
-            let _ = event_tx.send(PlayerEvent::TrackFinished);
+        if !track.stopped && player.empty() {
+            track.stopped = true;
+            let _ = event_tx.send(PlayerEvent::TrackFinished(track.generation));
         }
-
-        thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// How often the audio thread checks whether the track has run out.
+const COMPLETION_POLL: Duration = Duration::from_millis(20);
+
+/// What the audio thread knows about the loaded track.
+struct TrackState {
+    /// Set when nothing should raise `TrackFinished`: stopped on purpose, or
+    /// never started because the file would not open.
+    stopped: bool,
+    /// Generation of the command that loaded it, echoed in its events.
+    generation: Generation,
 }
 
 // Opens and decodes an audio file; returns the source or a human-readable error.
@@ -220,15 +265,20 @@ fn open_source(path: &std::path::Path) -> Result<Decoder<std::io::BufReader<File
 fn handle_command(
     player: &Player,
     cmd: PlayerCommand,
-    stopped: &mut bool,
+    track: &mut TrackState,
     event_tx: &Sender<PlayerEvent>,
 ) {
     match cmd {
-        PlayerCommand::Play { path, speed } => {
+        PlayerCommand::Play {
+            path,
+            speed,
+            generation,
+        } => {
             player.stop();
+            track.generation = generation;
             match open_source(&path) {
                 Ok(source) => {
-                    *stopped = false;
+                    track.stopped = false;
                     player.set_speed(speed);
                     player.append(source);
                     player.play();
@@ -236,8 +286,8 @@ fn handle_command(
                 Err(e) => {
                     // stopped=true suppresses a spurious TrackFinished, which
                     // would auto-advance forever if every track were broken
-                    *stopped = true;
-                    let _ = event_tx.send(PlayerEvent::Error(e.to_string()));
+                    track.stopped = true;
+                    let _ = event_tx.send(PlayerEvent::Error(generation, e.to_string()));
                 }
             }
         }
@@ -247,11 +297,13 @@ fn handle_command(
             position,
             paused,
             speed,
+            generation,
         } => {
             player.stop();
+            track.generation = generation;
             match open_source(&path) {
                 Ok(mut source) => {
-                    *stopped = false;
+                    track.stopped = false;
                     // passed straight through: the Player applies speed to the
                     // rate, not to the seek target
                     let _ = source.try_seek(position);
@@ -264,14 +316,16 @@ fn handle_command(
                     }
                 }
                 Err(e) => {
-                    *stopped = true;
-                    let _ = event_tx.send(PlayerEvent::Error(format!("Seek failed: {e}")));
+                    track.stopped = true;
+                    let _ =
+                        event_tx.send(PlayerEvent::Error(generation, format!("Seek failed: {e}")));
                 }
             }
         }
 
-        PlayerCommand::Stop => {
-            *stopped = true;
+        PlayerCommand::Stop { generation } => {
+            track.stopped = true;
+            track.generation = generation;
             player.stop();
         }
 

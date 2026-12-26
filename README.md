@@ -39,7 +39,7 @@ m##"""##  ##    ##  ##    ##     ##     ##    ##  ## ## ##
 
 - **Keyboard-driven:** built to be driven entirely from the keyboard, for people who live in the terminal and never reach for the mouse. Press `?` in-app for grouped help covering every keybinding.
 - **Library & metadata:** import through the built-in file picker; title, artist, album and track length are read from the files' own tags, and edits are written straight back to them.
-- **Lyrics:** store plain text or LRC synced lyrics per track. An overlay auto-scrolls synced lyrics to the current line, with a built-in editor.
+- **Lyrics:** store plain text or LRC synced lyrics per track. An overlay auto-scrolls synced lyrics to the current line, with a built-in editor; to sync a song, play it and tap `Tab` in the editor as each line starts.
 - **It's your library:** all metadata lives in the files' own tags, edits included, so it travels with them and any other player can read it. `$XDG_DATA_HOME/audium/audium.json` is a small plain-JSON index that only records which files exist and your playlists; delete it and audium rebuilds it from the tags. audium never phones home.
 - **Themes:** 15 built-in truecolor themes plus 2 console themes (nord, gruvbox, catppuccin, rose pine, dracula, tokyo night, and more). Switch live with instant preview. Optional background transparency for composited terminals.
 - **Adapts to your terminal:** detects truecolor support and, on a bare Linux console (tty) or any terminal without it, automatically falls back to a 16-color theme with ASCII-only glyphs so the UI stays readable everywhere. Two console themes are built from named ANSI colors, one for a dark background and one for a light one, and each color mode remembers its own theme. The settings menu shows what it detected and lets you override it if the guess is wrong.
@@ -80,6 +80,9 @@ audium
 audium path/to/song.flac
 ```
 
+One instance runs at a time: a second launch exits with a message rather than
+risk two copies overwriting each other's playlists and session.
+
 ---
 
 ## Building from source
@@ -115,6 +118,7 @@ sudo dnf install alsa-utils alsa-lib-devel
 ```
 $XDG_DATA_HOME/audium/     # typically ~/.local/share/audium/
   audium.json              # index: track filenames and playlists
+  audium.lock              # held while audium runs, so only one instance opens the library
   music/                   # copies of all imported audio files
 
 $XDG_CONFIG_HOME/audium/   # typically ~/.config/audium/
@@ -162,10 +166,7 @@ Alternatives like termusic and cmus are solid, but they come with tradeoffs: hea
 ## TODO
 
 - MPRIS, so desktop media keys and status bars can see and drive playback
-- Safe concurrent instances (state; the index is last-writer-wins; needs a lock or reload-before-write)
 - Pitch-preserving speed control (time-stretch DSP), so faster playback does not raise the pitch
-- Enhance lyric modal
-- YouTube/Web audio import (no external binary deps)
 
 ## Contributing
 

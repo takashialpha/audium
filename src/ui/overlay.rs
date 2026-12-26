@@ -9,8 +9,8 @@ pub fn render_overlay(frame: &mut Frame<'_>, state: &AppState) {
     if let Some(picker) = &state.file_picker {
         render_filepicker(frame, picker, &state.theme);
     } else if let Some(modal) = &state.modal {
-        render_modal(frame, modal, &state.theme);
-    } else if state.show_lyrics
+        render_modal(frame, modal, state.playback_clock(), &state.theme);
+    } else if state.lyrics_overlay_visible()
         && let Some(track_id) = state
             .now_playing
             .and_then(|i| state.queue.get(i))

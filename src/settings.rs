@@ -1,3 +1,6 @@
+//! User preferences: `settings.json` under `$XDG_CONFIG_HOME`, and the color
+//! mode that decides between the truecolor and console themes.
+
 use crate::library::Library;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -142,7 +145,12 @@ impl Settings {
         let Ok(raw) = fs::read_to_string(&path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut settings: Self = serde_json::from_str(&raw).unwrap_or_default();
+        // a hand-edited file skips the setters, so route its values through
+        // them: a seek step of 0 would leave the arrow keys doing nothing
+        settings.set_default_volume(settings.default_volume);
+        settings.set_seek_step_secs(settings.seek_step_secs);
+        settings
     }
 
     pub fn save(&self) -> Result<()> {

@@ -1,8 +1,12 @@
+//! Application state and the event loop: what is playing, what has focus,
+//! and how each key changes them. Rendering reads this; it never mutates it.
+
 use anyhow::Result;
 use rand::seq::SliceRandom;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::{
@@ -11,8 +15,8 @@ use crate::{
     library::{Library, PlaylistId, Track, TrackId},
     lyrics,
     modal::{
-        Modal, ModalConfirm, ModalOutcome, RemoveTarget, SettingsSave, SettingsState, TextInput,
-        make_lyrics_textarea,
+        Modal, ModalConfirm, ModalOutcome, PlaybackClock, RemoveTarget, SettingsSave,
+        SettingsState, TextInput, make_lyrics_textarea,
     },
     nav, numeric,
     player::{PlayerEvent, PlayerHandle, resolve_duration, spawn_audio_thread},
@@ -64,6 +68,16 @@ fn resolve_theme(
 const SPEED_STEP: f32 = 0.01;
 const SPEED_MIN: f32 = 0.05;
 const SPEED_MAX: f32 = 3.0;
+
+/// A speed read from outside the app (the saved session) forced into range:
+/// the step keys keep it there, but a hand-edited file need not.
+const fn sanitize_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(SPEED_MIN, SPEED_MAX)
+    } else {
+        1.0
+    }
+}
 
 // - LoopMode -
 
@@ -188,6 +202,13 @@ pub struct AppState {
     pub lyrics_lines: Vec<lyrics::LyricLine>,
     /// Cached track IDs for the active playlist + filter, rebuilt on every mutation.
     filtered_ids: Vec<TrackId>,
+    /// Notices waiting for the open dialog to close. Some arrive on their own
+    /// (a track that will not decode), and replacing whatever is on screen
+    /// would throw away an editor's unsaved text.
+    pending_notices: VecDeque<String>,
+    /// Where the last import was picked from, so the next one reopens there:
+    /// an album is imported a file at a time. Session-only on purpose.
+    last_import_dir: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -223,6 +244,8 @@ impl AppState {
             lyrics_scroll: 0,
             lyrics_lines: Vec::new(),
             filtered_ids: Vec::new(),
+            pending_notices: VecDeque::new(),
+            last_import_dir: None,
         };
         s.rebuild_filter_cache();
         s
@@ -239,6 +262,15 @@ impl AppState {
         }
         let wall = self.track_start.map_or(Duration::ZERO, |s| s.elapsed());
         self.seek_offset + wall.mul_f32(self.player.playback_speed)
+    }
+
+    /// The loaded track and the position in it, or `None` when idle.
+    pub fn playback_clock(&self) -> Option<PlaybackClock> {
+        let track = self.now_playing.and_then(|i| self.queue.get(i))?;
+        Some(PlaybackClock {
+            track_id: track.id,
+            elapsed: self.elapsed(),
+        })
     }
 
     pub fn progress_ratio(&self) -> f64 {
@@ -284,15 +316,20 @@ impl AppState {
         self.queue = queue;
         self.queue_cursor = now_playing.unwrap_or(0);
         self.loop_mode = saved.loop_mode;
-        self.player.set_speed(saved.speed);
+        self.player.set_speed(sanitize_speed(saved.speed));
         self.player.set_volume(saved.volume);
 
         if let Some(idx) = now_playing {
             let track = &self.queue[idx];
             let path = track.path.clone();
-            let pos = Duration::from_secs(saved.position_secs);
             self.now_playing = Some(idx);
             self.track_duration = resolve_duration(&path);
+            // past the end (the file was replaced by a shorter one) the seek
+            // would fail and play from 0:00 while the bar claimed otherwise
+            let mut pos = Duration::from_secs(saved.position_secs);
+            if let Some(d) = self.track_duration {
+                pos = pos.min(d.saturating_sub(Duration::from_secs(1)));
+            }
             self.seek_offset = pos;
             self.track_start = None; // paused
             self.player.is_paused = true;
@@ -465,13 +502,56 @@ impl AppState {
         for event in self.player.drain_events() {
             changed = true;
             match event {
-                PlayerEvent::TrackFinished => self.play_next(),
-                PlayerEvent::Error(msg) => {
-                    self.modal = Some(Modal::Notify { message: msg });
+                // a stale one ended a track already replaced: advancing on it
+                // would skip the track the user just picked
+                PlayerEvent::TrackFinished(g) => {
+                    if self.player.is_current(g) {
+                        self.play_next();
+                    }
+                }
+                PlayerEvent::Error(g, msg) => {
+                    // nothing is coming out, so stop claiming otherwise: left
+                    // alone the clock would run on over silence and the queue
+                    // would never advance
+                    if self.player.is_current(g) {
+                        self.halt_playback();
+                    }
+                    self.notify(msg);
                 }
             }
         }
-        changed
+        changed | self.show_pending_notice()
+    }
+
+    /// Shows `message` now, or once the dialog on screen is dismissed.
+    fn notify(&mut self, message: impl Into<String>) {
+        self.pending_notices.push_back(message.into());
+        self.show_pending_notice();
+    }
+
+    /// Opens the oldest waiting notice if nothing else is on screen. Returns
+    /// whether it did, so the caller knows to redraw.
+    fn show_pending_notice(&mut self) -> bool {
+        if self.modal.is_some() || self.file_picker.is_some() {
+            return false;
+        }
+        let Some(message) = self.pending_notices.pop_front() else {
+            return false;
+        };
+        self.modal = Some(Modal::Notify { message });
+        true
+    }
+
+    /// Whether the lyrics overlay is actually drawn. `show_lyrics` is only
+    /// the wish: it outlives a track change, so the overlay comes back on the
+    /// next track that has lyrics, but while there is nothing to show it must
+    /// not keep swallowing the list keys.
+    pub const fn lyrics_overlay_visible(&self) -> bool {
+        self.show_lyrics
+            && self.now_playing.is_some()
+            && !self.lyrics_lines.is_empty()
+            && self.modal.is_none()
+            && self.file_picker.is_none()
     }
 
     /// Whether the UI changes on its own right now -- the player bar's elapsed
@@ -482,7 +562,7 @@ impl AppState {
 
     // -- Input -------------------------------------------------------------
 
-    pub fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+    fn handle_key_inner(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         if self.handle_quit_shortcut(code, modifiers) {
             return;
         }
@@ -505,6 +585,13 @@ impl AppState {
             return;
         }
         self.handle_global_key(code);
+    }
+
+    /// Like [`Self::handle_key_inner`], then surfaces any notice that was
+    /// waiting for the dialog this key closed.
+    pub fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        self.handle_key_inner(code, modifiers);
+        self.show_pending_notice();
     }
 
     // -- Ctrl-C: same as 'q' (ask to quit, confirm on a second press) ------
@@ -532,6 +619,7 @@ impl AppState {
             FilePickerOutcome::Dismissed => self.file_picker = None,
             FilePickerOutcome::Selected(path) => {
                 self.file_picker = None;
+                self.last_import_dir = path.parent().map(std::path::Path::to_path_buf);
                 self.import_file(&path);
             }
         }
@@ -540,6 +628,19 @@ impl AppState {
 
     // -- Modal intercepts next ----------------------------------------------
     fn handle_modal_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
+        // Tab in the lyrics editor needs the playback clock, which only the
+        // app has; anywhere else in that dialog it would do nothing
+        if code == KeyCode::Tab && matches!(self.modal, Some(Modal::EditLyrics { .. })) {
+            let clock = self.playback_clock();
+            if let Some(Modal::EditLyrics {
+                track_id, textarea, ..
+            }) = &mut self.modal
+                && let Some(clock) = clock.filter(|c| c.track_id == *track_id)
+            {
+                textarea.stamp_line(&lyrics::format_stamp(clock.elapsed));
+            }
+            return true;
+        }
         let Some(modal) = &mut self.modal else {
             return false;
         };
@@ -558,7 +659,7 @@ impl AppState {
 
     // -- Lyrics overlay intercepts when visible, no modal open -------------
     fn handle_lyrics_overlay_key(&mut self, code: KeyCode) -> bool {
-        if !self.show_lyrics || self.modal.is_some() || self.file_picker.is_some() {
+        if !self.lyrics_overlay_visible() {
             return false;
         }
         if let Some(new) = nav::list_move(code, self.lyrics_scroll, self.lyrics_lines.len()) {
@@ -568,6 +669,14 @@ impl AppState {
         match code {
             KeyCode::Esc | KeyCode::Char('y') => {
                 self.show_lyrics = false;
+                true
+            }
+            // straight to the editor: through the metadata form it takes
+            // four keys to reach lyrics you are already looking at
+            KeyCode::Char('e') => {
+                if let Some(id) = self.playback_clock().map(|c| c.track_id) {
+                    self.action_edit_lyrics(id);
+                }
                 true
             }
             _ => false,
@@ -986,7 +1095,13 @@ impl AppState {
     }
 
     fn action_open_filepicker(&mut self) {
-        let start = std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from);
+        // the last import's folder, unless it has since gone away
+        let start = self
+            .last_import_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
+            .unwrap_or_else(|| "/".into());
         self.file_picker = Some(FilePicker::new(start));
     }
 
@@ -1143,15 +1258,14 @@ impl AppState {
     }
 
     fn action_edit_lyrics(&mut self, track_id: TrackId) {
-        let raw = self
-            .library
-            .track(track_id)
-            .and_then(|t| t.lyrics.as_deref())
-            .unwrap_or("")
-            .to_string();
+        let Some(track) = self.library.track(track_id) else {
+            return;
+        };
+        let raw = track.lyrics.as_deref().unwrap_or("");
         self.modal = Some(Modal::EditLyrics {
             track_id,
-            textarea: make_lyrics_textarea(&raw),
+            track_name: track.display(),
+            textarea: make_lyrics_textarea(raw),
         });
     }
 
@@ -1170,16 +1284,11 @@ impl AppState {
                 }
             } else {
                 self.show_lyrics = false;
-                self.modal = Some(Modal::Notify {
-                    message: "No lyrics for this track. Press e to edit metadata and add them."
-                        .into(),
-                });
+                self.notify("No lyrics for this track. Press e to edit metadata and add them.");
             }
         } else {
             self.show_lyrics = false;
-            self.modal = Some(Modal::Notify {
-                message: "Nothing is playing.".into(),
-            });
+            self.notify("Nothing is playing.");
         }
     }
 
@@ -1246,6 +1355,13 @@ impl AppState {
                 self.playlist_cursor = self
                     .playlist_cursor
                     .min(self.library.playlists.len().saturating_sub(1));
+                // with no playlist left the sync below has nothing to point
+                // at, and the tracklist would keep listing the deleted one
+                if self.active_view == SidebarItem::Playlist(playlist_id) {
+                    self.active_view = SidebarItem::Library;
+                    self.tracklist_cursor = 0;
+                    self.rebuild_filter_cache();
+                }
                 self.sync_active_view();
             }
 
@@ -1264,9 +1380,9 @@ impl AppState {
     /// than let the value quietly change back later.
     fn report_tag_failure(&mut self, result: &Result<()>) {
         if let Err(e) = result {
-            self.modal = Some(Modal::Notify {
-                message: format!("Saved in audium, but could not write the file's tags: {e}"),
-            });
+            self.notify(format!(
+                "Saved in audium, but could not write the file's tags: {e}"
+            ));
         }
     }
 
@@ -1365,8 +1481,10 @@ impl AppState {
                 artist,
                 album,
             } => {
-                self.save_metadata(track_id, &name, artist.as_ref(), album.as_ref());
+                // editor first, so a tag-write failure queues behind it
+                // instead of being drawn over and never seen
                 self.action_edit_lyrics(track_id);
+                self.save_metadata(track_id, &name, artist.as_ref(), album.as_ref());
             }
         }
     }
@@ -1377,18 +1495,14 @@ impl AppState {
         match self.library.add_file(path) {
             Ok((track, is_new)) => {
                 self.rebuild_filter_cache();
-                self.modal = Some(Modal::Notify {
-                    message: if is_new {
-                        format!("\"{}\" added to library.", track.name)
-                    } else {
-                        format!("\"{}\" is already in the library.", track.name)
-                    },
+                self.notify(if is_new {
+                    format!("\"{}\" added to library.", track.name)
+                } else {
+                    format!("\"{}\" is already in the library.", track.name)
                 });
             }
             Err(e) => {
-                self.modal = Some(Modal::Notify {
-                    message: format!("Error importing file: {e}"),
-                });
+                self.notify(format!("Error importing file: {e}"));
             }
         }
     }
@@ -1435,6 +1549,9 @@ impl AppState {
 // -- Entry point ------------------------------------------------------------
 
 pub fn run(cli: Cli) -> Result<()> {
+    // before anything is loaded, let alone written: a second instance has to
+    // be turned away while it still has nothing to save
+    let _instance = Library::lock_instance()?;
     let mut library = Library::load()?;
     let settings = Settings::load();
 
@@ -1458,7 +1575,7 @@ pub fn run(cli: Cli) -> Result<()> {
         };
         state.enqueue(track);
         state.play_queue_index(0);
-        state.modal = Some(Modal::Notify { message: msg });
+        state.notify(msg);
     } else if !state.settings.resume_playback {
         // resume is off: forget whatever a previous run left behind
         crate::state::PlaybackState::discard();

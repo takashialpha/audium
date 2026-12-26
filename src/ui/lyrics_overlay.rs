@@ -1,12 +1,16 @@
+//! The lyrics overlay: synced lyrics follow playback with the current line
+//! centred, plain lyrics scroll by hand.
+
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Clear, Paragraph},
+    widgets::{Clear, Paragraph, Wrap},
 };
 
-use crate::modal::{hint, hint_height, modal_block, render_hints};
+use crate::modal::{Hint, hint, hint_height, modal_block, render_hints, wrapped_height};
+use crate::numeric::usize_to_u16_saturating;
 use crate::{app::AppState, library::TrackId, lyrics};
 
 pub fn render_lyrics_overlay(frame: &mut Frame<'_>, state: &AppState, track_id: TrackId) {
@@ -43,8 +47,14 @@ pub fn render_lyrics_overlay(frame: &mut Frame<'_>, state: &AppState, track_id: 
         return;
     }
 
-    let hints = [hint("y", "close")];
-    let hint_h = hint_height(&hints, inner.width as usize, t);
+    let is_synced = lines.iter().any(|l| l.time_ms.is_some());
+    // what moves the view is worth a hint; plain lyrics scroll by hand
+    let hints: &[Hint<'_>] = if is_synced {
+        &[hint("e", "edit"), hint("y", "close")]
+    } else {
+        &[hint("j/k", "scroll"), hint("e", "edit"), hint("y", "close")]
+    };
+    let hint_h = hint_height(hints, inner.width as usize, t);
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -56,48 +66,67 @@ pub fn render_lyrics_overlay(frame: &mut Frame<'_>, state: &AppState, track_id: 
         .split(inner);
     let text_rect = rows[0];
 
-    render_hints(frame, rows[2], &hints, t);
+    render_hints(frame, rows[2], hints, t);
 
-    let is_synced = lines.iter().any(|l| l.time_ms.is_some());
     let current = if is_synced {
         lyrics::active_idx(lines, state.elapsed())
     } else {
         None
     };
 
+    // Long lines wrap rather than being cut at the border, so a lyric line can
+    // take several rows: scrolling is counted in rows, from each line's
+    // wrapped height, or the current line would drift off centre.
+    let width = usize::from(text_rect.width);
+    let starts: Vec<usize> = lines
+        .iter()
+        .scan(0usize, |row, l| {
+            let start = *row;
+            *row += usize::from(wrapped_height(&l.text, width));
+            Some(start)
+        })
+        .collect();
+    let total = starts
+        .last()
+        .zip(lines.last())
+        .map_or(0, |(s, l)| s + usize::from(wrapped_height(&l.text, width)));
     let visible = usize::from(text_rect.height);
-    let total = lines.len();
+    let row_of = |i: usize| starts.get(i).copied().unwrap_or(0);
 
-    let scroll = if is_synced {
+    let top = if is_synced {
         // auto-scroll keeps the current line centred
-        current
-            .map_or(0, |cur| cur.saturating_sub(visible / 2))
-            .min(total.saturating_sub(visible))
+        current.map_or(0, |cur| {
+            let mid = row_of(cur) + usize::from(wrapped_height(&lines[cur].text, width)) / 2;
+            mid.saturating_sub(visible / 2)
+        })
     } else {
-        // manual scroll via j/k, clamped to content
-        state.lyrics_scroll.min(total.saturating_sub(visible))
-    };
+        // manual scroll via j/k, a line at a time
+        row_of(state.lyrics_scroll)
+    }
+    .min(total.saturating_sub(visible));
 
     let items: Vec<Line<'_>> = lines
         .iter()
         .enumerate()
-        .skip(scroll)
-        .take(visible)
         .map(|(i, l)| {
-            let is_current = current == Some(i);
-            let style = if is_current {
-                Style::default()
+            // sung, singing, still to come: the song's progress at a glance
+            let style = match current {
+                Some(cur) if i == cur => Style::default()
                     .fg(t.now_playing)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(t.text_dim)
+                    .add_modifier(Modifier::BOLD),
+                Some(cur) if i < cur => Style::default().fg(t.subtle),
+                _ if is_synced => Style::default().fg(t.text_dim),
+                _ => Style::default().fg(t.text),
             };
-            Line::from(Span::styled(l.text.clone(), style))
+            Line::from(Span::styled(l.text.as_str(), style))
         })
         .collect();
 
     frame.render_widget(
-        Paragraph::new(items).alignment(Alignment::Center),
+        Paragraph::new(items)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .scroll((usize_to_u16_saturating(top), 0)),
         text_rect,
     );
 }
