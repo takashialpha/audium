@@ -8,7 +8,7 @@ pub mod tracklist;
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph},
@@ -17,6 +17,10 @@ use ratatui::{
 use crate::app::AppState;
 
 const TOP_BAR_HEIGHT: u16 = 1;
+
+/// Width from which the sidebar goes beside the lists. Any less and a track has
+/// no room left for its artist next to its title.
+const SIDE_BY_SIDE: u16 = 63;
 
 /// Top-bar segments: name flush left, tagline centred, hint flush right.
 const BAR_NAME: &str = " audium";
@@ -50,30 +54,46 @@ pub fn render(frame: &mut Frame<'_>, state: &AppState) {
 
     render_top_bar(frame, vertical[0], state);
 
-    let body_area = vertical[1];
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(28), Constraint::Min(0)])
-        .split(body_area);
-
-    let content_split = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(horizontal[1]);
-
-    sidebar::render_sidebar(frame, state, horizontal[0]);
-    tracklist::render_tracklist(frame, state, content_split[0]);
-    queue::render_queue(frame, state, content_split[1]);
+    render_body(frame, state, vertical[1]);
     if player_h > 0 {
         player_bar::render_player_bar(frame, state, vertical[2]);
     }
     overlay::render_overlay(frame, state);
 }
 
+/// The panels: the sidebar beside the tracks and the queue, or, where the two
+/// would leave each other no room, whichever of them is in use.
+///
+/// The tracks are there either way, being what the sidebar points at.
+fn render_body(frame: &mut Frame<'_>, state: &AppState, area: Rect) {
+    if area.width >= SIDE_BY_SIDE {
+        let [side, content] =
+            Layout::horizontal([Constraint::Length(sidebar::WIDTH), Constraint::Min(0)])
+                .areas(area);
+        sidebar::render_sidebar(frame, state, side);
+        render_lists(frame, state, content);
+    } else if state.focus.is_sidebar() {
+        let height = sidebar::height(state).min(area.height / 2);
+        let [side, tracks] =
+            Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
+        sidebar::render_sidebar(frame, state, side);
+        tracklist::render_tracklist(frame, state, tracks);
+    } else {
+        render_lists(frame, state, area);
+    }
+}
+
+fn render_lists(frame: &mut Frame<'_>, state: &AppState, area: Rect) {
+    let [tracks, queue] =
+        Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
+    tracklist::render_tracklist(frame, state, tracks);
+    queue::render_queue(frame, state, queue);
+}
+
 /// Name flush left, tagline centred against the *whole* bar, one hint flush
 /// right. `?` is the only shortcut advertised: it lists every binding there
 /// is, so repeating a handful beside it would only add noise.
-fn render_top_bar(frame: &mut Frame<'_>, area: ratatui::layout::Rect, state: &AppState) {
+fn render_top_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let t = &state.theme;
     let width = area.width as usize;
     // centred on the bar, not on the space left after the name, which would

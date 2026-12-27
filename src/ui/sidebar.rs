@@ -13,8 +13,18 @@ use crate::app::{AppState, Focus, SidebarItem};
 const MARKER: &str = "> ";
 const MARKER_W: usize = 2;
 
+/// Columns it takes beside the lists.
+pub const WIDTH: u16 = 28;
+
 /// Borders plus the single library row.
 const LIBRARY_H: u16 = 3;
+
+/// Rows it takes above them, with every playlist showing. An empty list says
+/// so in two.
+pub fn height(state: &AppState) -> u16 {
+    let rows = state.library.playlists.len().max(2);
+    LIBRARY_H.saturating_add(u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2))
+}
 
 pub fn render_sidebar(frame: &mut Frame<'_>, state: &AppState, area: Rect) {
     // different kinds of thing, so separate frames rather than one flattened
