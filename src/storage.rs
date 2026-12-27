@@ -3,7 +3,8 @@
 //!
 //! On a machine that is files under the XDG directories. In a page it is
 //! whatever the page keeps for us. Both halves have the same functions, so
-//! nothing above this knows which one it is talking to.
+//! nothing above this knows which one it is talking to. Only the web one has
+//! more, for [`crate::web`] to feed it by.
 
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::prelude::{Accessor, ItemKey};
@@ -18,7 +19,11 @@ mod native;
 pub mod web;
 
 #[cfg(not(target_family = "wasm"))]
-pub use native::*;
+pub use native::{
+    discard_state, import, load_config, load_metadata, load_state, lock_instance, read_index,
+    read_tags, remove_song, save_config, save_index, save_state, set_index_aside, song_path, songs,
+    write_tags,
+};
 #[cfg(target_family = "wasm")]
 pub use web::{
     discard_state, import, load_config, load_metadata, load_state, read_index, read_tags,

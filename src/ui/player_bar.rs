@@ -1,3 +1,5 @@
+//! The player bar: the current track, how far in it is, and the volume.
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -6,10 +8,12 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
 
-use super::layout::{Theme, format_duration, str_width};
-use crate::app::{AppState, LoopMode};
+use super::layout::{format_duration, str_width};
+use crate::app::AppState;
 use crate::library::Track;
 use crate::numeric::{ratio_to_unit_count, ratio_to_whole_percent};
+use crate::state::LoopMode;
+use crate::theme::Theme;
 
 /// Rows the bar occupies: the top rule plus three content rows.
 pub const PLAYER_BAR_H: u16 = 4;

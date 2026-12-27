@@ -1,3 +1,5 @@
+//! The tracklist: the tracks of the active view as a table, and its filter.
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -7,10 +9,11 @@ use ratatui::{
 };
 
 use super::layout::{
-    Columns, GAP_S, NUM_W, Theme, cursor_spans_windowed, format_duration, row_marker, styled_block,
+    Columns, GAP_S, NUM_W, cursor_spans_windowed, format_duration, row_marker, styled_block,
     truncate,
 };
 use crate::app::{AppState, Focus};
+use crate::theme::Theme;
 
 pub fn render_tracklist(frame: &mut Frame<'_>, state: &AppState, area: Rect) {
     let focused = state.focus == Focus::TrackList;

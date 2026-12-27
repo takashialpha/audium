@@ -1,10 +1,16 @@
-pub mod layout;
-pub mod lyrics_overlay;
-pub mod overlay;
-pub mod player_bar;
-pub mod queue;
-pub mod sidebar;
-pub mod tracklist;
+//! Drawing. Everything here reads the app's state and changes none of it, and
+//! nothing the app does depends on it.
+
+mod dialog;
+mod filepicker;
+mod layout;
+mod lyrics_overlay;
+mod modal;
+mod overlay;
+mod player_bar;
+mod queue;
+mod sidebar;
+mod tracklist;
 
 use ratatui::{
     Frame,

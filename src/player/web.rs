@@ -4,7 +4,8 @@
 use anyhow::Result;
 use std::{path::Path, time::Duration};
 
-use crate::{filepicker::is_audio, library::Track};
+use super::is_audio;
+use crate::library::Track;
 
 /// Goes by the name. Whether this browser can really decode it comes out when
 /// it is played, and is reported then.

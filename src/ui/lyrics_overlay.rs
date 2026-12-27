@@ -3,13 +3,15 @@
 
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Clear, Paragraph, Wrap},
 };
 
-use crate::modal::{Hint, hint, hint_height, modal_block, render_hints, wrapped_height};
+use super::dialog::{
+    Hint, centered_rect, hint, hint_height, modal_block, render_hints, wrapped_height,
+};
 use crate::numeric::usize_to_u16_saturating;
 use crate::{app::AppState, library::TrackId, lyrics};
 
@@ -27,12 +29,7 @@ pub fn render_lyrics_overlay(frame: &mut Frame<'_>, state: &AppState, track_id: 
         .max(40)
         .min(area.width.saturating_sub(4));
     let height = (area.height / 2).max(8).min(area.height.saturating_sub(4));
-    let rect = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    };
+    let rect = centered_rect(width, height, area);
 
     frame.render_widget(Clear, rect);
 

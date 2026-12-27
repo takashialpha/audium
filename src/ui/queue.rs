@@ -1,3 +1,5 @@
+//! The queue panel: what plays next, in the same table as the tracklist.
+
 use ratatui::{
     Frame,
     layout::Rect,

@@ -32,11 +32,33 @@ fmt:
 lint:
     cargo clippy --all-targets -- -D warnings
 
-# lint and link the browser build, which no other recipe compiles
+# lint and link the browser build, and check it asks a page for nothing new
 web:
+    #!/bin/sh
+    set -eu
     cargo clippy --lib --examples --target wasm32-wasip1 -- -D warnings
     # Clippy never links, and a dependency missing a feature only fails there.
-    cargo build --example web --target wasm32-wasip1
+    # In release, as a page would build it: a debug build keeps the calls that
+    # the standard library has and audium never makes.
+    cargo build --release --example web --target wasm32-wasip1
+    # Every WASI call audium makes. A page has to provide each one, and a
+    # browser refuses to start a program that wants one more, so a new name
+    # here breaks whoever embeds audium. README.md has the same list.
+    allowed="clock_time_get environ_get environ_sizes_get fd_write proc_exit random_get sched_yield"
+    # An import is the module's name, a length byte and its own. Ten letters
+    # makes that byte a newline, which grep would stop at.
+    built="${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/examples/web.wasm"
+    wanted=$(tr '\n' ' ' < "$built" | LC_ALL=C grep -aoE 'wasi_snapshot_preview1.[a-z0-9_]+' | cut -c24- | sort -u)
+    if [ -z "$wanted" ]; then
+        echo "found no WASI calls in $built, so nothing was checked" >&2
+        exit 1
+    fi
+    for call in $wanted; do
+        case " $allowed " in
+          *" $call "*) ;;
+          *) echo "audium now asks a page for $call, which it may not have" >&2; exit 1 ;;
+        esac
+    done
 
 # run the tests (see CONTRIBUTING.md for why there are so few)
 test:

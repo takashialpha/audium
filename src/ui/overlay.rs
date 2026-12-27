@@ -1,7 +1,11 @@
+//! Whatever is drawn over the panels.
+
 use ratatui::Frame;
 
-use crate::ui::lyrics_overlay::render_lyrics_overlay;
-use crate::{app::AppState, filepicker::render_filepicker, modal::render_modal};
+use super::{
+    filepicker::render_filepicker, lyrics_overlay::render_lyrics_overlay, modal::render_modal,
+};
+use crate::app::AppState;
 
 /// Renders whichever overlay is active, in priority order: file picker,
 /// modal, lyrics.

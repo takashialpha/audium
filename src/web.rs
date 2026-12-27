@@ -13,7 +13,7 @@ mod screen;
 use anyhow::Result;
 use ratatui::Terminal;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub use crate::keys::{KeyCode, KeyModifiers};
 pub use crate::storage::Tags;
@@ -242,8 +242,7 @@ impl<H: Host> Audium<H> {
         };
         let state = &mut self.session.state;
         if state.elapsed().abs_diff(position) > DRIFT {
-            state.seek_offset = position;
-            state.track_start = Some(Instant::now());
+            state.correct_clock(position);
         }
     }
 }

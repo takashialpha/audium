@@ -8,13 +8,34 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::LoopMode;
 use crate::storage;
 
 /// Bumped only if this file's shape changes incompatibly; a mismatch is
 /// treated as "no saved state", never an error.
 const STATE_VERSION: u32 = 1;
 const STATE_FILE: &str = "state.json";
+
+/// Playback loop mode, cycled with `l`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LoopMode {
+    #[default]
+    Off,
+    /// Restart from the first queue entry when the last track finishes.
+    Queue,
+    /// Replay the current track indefinitely.
+    Track,
+}
+
+impl LoopMode {
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Off => Self::Queue,
+            Self::Queue => Self::Track,
+            Self::Track => Self::Off,
+        }
+    }
+}
 
 /// A snapshot of playback, as written to disk.
 ///

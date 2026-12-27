@@ -1,243 +1,39 @@
-//! The dialog itself: a directory browser that lists folders and the audio
-//! files audium can decode, nothing else.
+//! The folders on this machine.
 
-use ratatui::{
-    Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Clear, List, ListItem, ListState},
-};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-use super::{FilePickerOutcome, is_audio};
-use crate::keys::KeyCode;
-use crate::modal::{hint, hint_height, modal_block, render_hints};
-use crate::ui::layout::{Theme, truncate};
+use super::DirEntry;
+use crate::player::is_audio;
 
-// -- Entry ------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub struct DirEntry {
-    pub name: String,
-    pub path: PathBuf,
-    pub is_dir: bool,
-}
-
-// -- State ------------------------------------------------------------------
-
-pub struct FilePicker {
-    pub current_dir: PathBuf,
-    pub entries: Vec<DirEntry>,
-    pub cursor: usize,
-}
-
-impl FilePicker {
-    /// Opens in `last`, the folder of the last import, unless it has since
-    /// gone away.
-    #[expect(clippy::unnecessary_wraps, reason = "a page has no dialog to open")]
-    pub fn open(last: Option<PathBuf>) -> Option<Self> {
-        let start = last
-            .filter(|d| d.is_dir())
+/// The folder to open in: `last` if it is still there, or else home.
+#[expect(clippy::unnecessary_wraps, reason = "a page has no folder to open in")]
+pub fn start(last: Option<&Path>) -> Option<PathBuf> {
+    Some(
+        last.filter(|d| d.is_dir())
+            .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_else(|| "/".into());
-        Some(Self::new(start))
-    }
-
-    fn new(start_dir: impl Into<PathBuf>) -> Self {
-        let dir = start_dir.into();
-        let mut picker = Self {
-            current_dir: dir,
-            entries: Vec::new(),
-            cursor: 0,
-        };
-        picker.refresh();
-        picker
-    }
-
-    pub fn refresh(&mut self) {
-        self.entries.clear();
-        self.cursor = 0;
-
-        if let Some(parent) = self.current_dir.parent() {
-            self.entries.push(DirEntry {
-                name: "..".into(),
-                path: parent.to_path_buf(),
-                is_dir: true,
-            });
-        }
-
-        let Ok(read) = fs::read_dir(&self.current_dir) else {
-            return;
-        };
-
-        let mut dirs: Vec<DirEntry> = Vec::new();
-        let mut files: Vec<DirEntry> = Vec::new();
-
-        for entry in read.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_dir = path.is_dir();
-
-            if !is_dir && !is_audio(&path) {
-                continue;
-            }
-
-            let bucket = if is_dir { &mut dirs } else { &mut files };
-            bucket.push(DirEntry { name, path, is_dir });
-        }
-
-        dirs.sort_by_key(|a| a.name.to_lowercase());
-        files.sort_by_key(|a| a.name.to_lowercase());
-
-        self.entries.extend(dirs);
-        self.entries.extend(files);
-    }
-
-    fn selected(&self) -> Option<&DirEntry> {
-        self.entries.get(self.cursor)
-    }
-
-    fn enter_dir(&mut self) {
-        let Some(entry) = self.selected() else {
-            return;
-        };
-        if !entry.is_dir {
-            return;
-        }
-        if entry.name == ".." {
-            self.go_up();
-        } else {
-            self.current_dir = entry.path.clone();
-            self.refresh();
-        }
-    }
-
-    /// Moves to the parent directory with the cursor on the folder just left,
-    /// so stepping back out of the wrong album does not lose your place.
-    fn go_up(&mut self) {
-        let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) else {
-            return;
-        };
-        let left = std::mem::replace(&mut self.current_dir, parent);
-        self.refresh();
-        if let Some(pos) = self.entries.iter().position(|e| e.is_dir && e.path == left) {
-            self.cursor = pos;
-        }
-    }
-
-    pub fn handle_key(&mut self, code: KeyCode) -> FilePickerOutcome {
-        if let Some(new) = crate::nav::list_move(code, self.cursor, self.entries.len()) {
-            self.cursor = new;
-            return FilePickerOutcome::Continue;
-        }
-        match code {
-            KeyCode::Enter => {
-                if let Some(entry) = self.selected().cloned() {
-                    if entry.is_dir {
-                        self.enter_dir();
-                        FilePickerOutcome::Continue
-                    } else {
-                        FilePickerOutcome::Selected(entry.path)
-                    }
-                } else {
-                    FilePickerOutcome::Continue
-                }
-            }
-            KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
-                self.go_up();
-                FilePickerOutcome::Continue
-            }
-            KeyCode::Esc | KeyCode::Char('q') => FilePickerOutcome::Dismissed,
-            _ => FilePickerOutcome::Continue,
-        }
-    }
+            .unwrap_or_else(|| "/".into()),
+    )
 }
 
-// -- Rendering --------------------------------------------------------------
-
-pub fn render_filepicker(frame: &mut Frame<'_>, picker: &FilePicker, theme: &Theme) {
-    let area = frame.area();
-    let width = area.width.min(70);
-    let height = area.height.saturating_sub(4).min(30);
-    let rect = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
-        y: area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
+/// The folders and audio files in `dir`, in no order. None when it cannot be
+/// read.
+pub fn list(dir: &Path) -> Vec<DirEntry> {
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
     };
-
-    frame.render_widget(Clear, rect);
-
-    // icon (<=3 cols) + surrounding spaces (3) + corners (2) = 8 overhead
-    let path_max = usize::from(width.saturating_sub(8));
-    let path_str = picker.current_dir.to_string_lossy();
-    let title = format!(
-        " {} {} ",
-        theme.glyphs().folder,
-        truncate(&path_str, path_max)
-    );
-
-    // same chrome as every dialog; only the title alignment differs, a long
-    // path reading better anchored left
-    let block = modal_block(&title, theme).title_alignment(Alignment::Left);
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
-    let hints = [
-        hint("Enter", "open/select"),
-        hint("Bksp", "up"),
-        hint("j/k", "navigate"),
-        hint("Esc", "cancel"),
-    ];
-    let hint_h = hint_height(&hints, inner.width as usize, theme);
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(0),         // entries
-            Constraint::Length(1),      // gap above the hints
-            Constraint::Length(hint_h), // hints
-        ])
-        .split(inner);
-    let list_rect = rows[0];
-
-    let name_max = usize::from(inner.width.saturating_sub(2)); // 2 cols for the icon
-    let items: Vec<ListItem<'_>> = picker
-        .entries
-        .iter()
-        .map(|e| {
-            let g = theme.glyphs();
-            let (icon, style) = if e.is_dir {
-                (
-                    format!("{} ", g.arrow_right),
-                    Style::default()
-                        .fg(theme.dir_col)
-                        .add_modifier(Modifier::BOLD),
-                )
-            } else {
-                (format!("{} ", g.note), Style::default().fg(theme.text_dim))
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(icon, style),
-                Span::styled(truncate(&e.name, name_max), style),
-            ]))
+    read.flatten()
+        .map(|entry| {
+            let path = entry.path();
+            DirEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_dir: path.is_dir(),
+                path,
+            }
         })
-        .collect();
-
-    let mut list_state = ListState::default();
-    list_state.select(Some(picker.cursor));
-
-    frame.render_stateful_widget(
-        List::new(items)
-            .highlight_style(theme.selection_style())
-            .highlight_symbol(""),
-        list_rect,
-        &mut list_state,
-    );
-
-    render_hints(frame, rows[2], &hints, theme);
+        .filter(|e| e.is_dir || is_audio(&e.path))
+        .collect()
 }

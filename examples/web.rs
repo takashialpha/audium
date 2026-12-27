@@ -3,7 +3,8 @@
 //!
 //! A real one passes each call on to the page, which takes imports and so some
 //! unsafe, and calls `frame` from an animation frame rather than once. This is
-//! also what `just web` links, since a library on its own never is.
+//! also what `just web` links, since a library on its own never is, and what it
+//! looks through for calls a page cannot answer.
 
 /// Nothing to see on a machine: audium has a terminal there.
 #[cfg(not(target_family = "wasm"))]
@@ -30,7 +31,9 @@ mod page {
         fn put(&mut self, _x: u16, _y: u16, _ch: char, _fg: u8, _bg: u8) {}
 
         fn next(&mut self) -> Option<Event> {
-            None
+            // Nothing ever happens here. Not saying so keeps the compiler from
+            // leaving out everything audium does when something has.
+            std::hint::black_box(None)
         }
 
         fn play(&mut self, _song: &str, _at: Duration, _paused: bool, _id: u64) {}

@@ -333,7 +333,8 @@ impl Library {
         Ok((IndexFile::default(), true))
     }
 
-    pub fn save(&self) -> Result<()> {
+    /// Writes the index out.
+    fn save(&self) -> Result<()> {
         // runtime ids become filenames on disk
         let file = IndexFile {
             version: FORMAT_VERSION,
@@ -425,21 +426,7 @@ impl Library {
         t.artist = artist;
         t.album = album;
 
-        let (path, name, artist, album, lyrics) = (
-            t.path.clone(),
-            t.name.clone(),
-            t.artist.clone(),
-            t.album.clone(),
-            t.lyrics.clone(),
-        );
-        self.save()?;
-        storage::write_tags(
-            &path,
-            &name,
-            artist.as_deref(),
-            album.as_deref(),
-            lyrics.as_deref(),
-        )
+        self.write_back(id)
     }
 
     /// Replaces (or clears) a track's raw lyrics, in the index and in the
@@ -454,20 +441,21 @@ impl Library {
         }
         t.lyrics = lyrics;
 
-        let (path, name, artist, album, lyrics) = (
-            t.path.clone(),
-            t.name.clone(),
-            t.artist.clone(),
-            t.album.clone(),
-            t.lyrics.clone(),
-        );
+        self.write_back(id)
+    }
+
+    /// Saves the index, then a track's tags into its file.
+    fn write_back(&self, id: TrackId) -> Result<()> {
         self.save()?;
+        let Some(t) = self.track(id) else {
+            return Ok(());
+        };
         storage::write_tags(
-            &path,
-            &name,
-            artist.as_deref(),
-            album.as_deref(),
-            lyrics.as_deref(),
+            &t.path,
+            &t.name,
+            t.artist.as_deref(),
+            t.album.as_deref(),
+            t.lyrics.as_deref(),
         )
     }
 

@@ -9,7 +9,8 @@
 //! On a machine that is `run`, which is the whole command. For a browser, build
 //! for `wasm32-wasip1`: a page implements `Host`, starts an `Audium` with what
 //! it `Saved` last time, and calls `frame` for as long as that says to. See
-//! `examples/web.rs` for the least that takes.
+//! `examples/web.rs` for the least that takes, and README.md for the WASI calls
+//! the page has to answer.
 
 mod app;
 #[cfg(not(target_family = "wasm"))]
@@ -26,6 +27,7 @@ mod session;
 mod settings;
 mod state;
 mod storage;
+mod theme;
 mod ui;
 
 #[cfg(not(target_family = "wasm"))]

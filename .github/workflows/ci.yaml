@@ -69,7 +69,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       # no ALSA here: the browser plays the sound
-      - name: Clippy and link
+      - name: Clippy, link and WASI calls
         run: just web
 
   deps:

@@ -131,6 +131,11 @@ rather than a copy: list navigation, numeric casts and the modal helpers are
 each defined once, which is why the same keys work in every list and every
 dialog has the same margins. A new list or dialog goes through them too.
 
+**`ui` draws and nothing else, and nothing else draws.** It reads the app's
+state; the app never names `ui`. A dialog is therefore two halves: what it holds
+and what a key does to it in `modal`, how it looks in `ui/modal`. What both
+sides need, such as the themes, lives beside them rather than in `ui`.
+
 ## Targets
 
 audium runs in a terminal on Linux and, as a library, in a browser page
@@ -154,6 +159,12 @@ event.
 
 **`unsafe` stays forbidden.** Calling into a page needs some, which is why
 `Host` is a trait: whoever embeds audium implements it, on their side.
+
+**A page answers seven WASI calls and no more.** They are listed in the
+`justfile`, and `just web` fails when the browser build wants another. One
+`std::fs` call is enough, or a dependency that makes one: it compiles and
+links, and then no browser will start it. Growing the list breaks whoever
+embeds audium, so it is a last resort, and README.md has to say so too.
 
 A dependency only one target needs goes under that target in `Cargo.toml`.
 `just lint` compiles the Linux half alone and `just web` the browser half
@@ -188,7 +199,7 @@ pair from a gap *between* two, and color does not survive a monochrome tty. Ask
 the helper for the footer's height *before* sizing the dialog, since it wraps
 at whole pairs and can take more than one row.
 
-Both rules cover *every* overlay, not just the ones in `modal.rs`.
+Both rules cover *every* overlay, not just the ones in `ui/modal.rs`.
 
 **A new keybinding is documented in the commit that adds it.** The help dialog
 is the only place bindings are advertised, so one missing from it does not

@@ -117,6 +117,8 @@ sudo dnf install alsa-utils alsa-lib-devel
 
 audium is also a library, and built for `wasm32-wasip1` it runs inside a web page: the same app, drawn on a grid of characters in 16 colors. It is for people embedding it. There is no page in this repository, and the `audium` command does not need any of this.
 
+It runs on [takashialpha.com/tty](https://takashialpha.com/tty): type `audium` there. The page's side of it, from the player to the storage, is in [webpages](https://github.com/takashialpha/webpages), starting at `bin/audium`.
+
 The page implements the `Host` trait (a screen, a player, somewhere to keep things), creates an `Audium`, and calls `frame` on every animation frame. [`examples/web.rs`](examples/web.rs) is the least that takes:
 
 ```sh
@@ -124,7 +126,9 @@ rustup target add wasm32-wasip1
 cargo build --example web --target wasm32-wasip1
 ```
 
-No ALSA is needed for this build. A few things differ from the terminal:
+No ALSA is needed for this build. Besides whatever your `Host` calls, the page has to answer the few WASI calls audium makes, all from `wasi_snapshot_preview1`: `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_write`, `proc_exit`, `random_get` and `sched_yield`. The environment can be empty, and there are no files.
+
+A few things differ from the terminal:
 
 - **Sound:** the browser plays the songs, so which formats work is up to the browser. A file it cannot decode is reported when played, not when imported.
 - **Importing:** goes through the browser's own file dialog. A file with the name of a song already in the library is taken to be that song.

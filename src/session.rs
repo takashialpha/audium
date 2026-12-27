@@ -22,6 +22,7 @@ const PLAYBACK_REFRESH: Duration = Duration::from_millis(250);
 /// a SIGKILL, a closed terminal) loses at most this much position.
 const STATE_SAVE: Duration = Duration::from_secs(5);
 
+/// A running audium.
 pub struct Session {
     pub state: AppState,
     // drawing unconditionally would cost a full render 20 times a second

@@ -5,7 +5,7 @@
 //! page the page, which plays songs better than we could.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     time::Duration,
 };
@@ -19,6 +19,25 @@ mod web;
 pub use native::{resolve_duration, spawn_audio_thread, validate_decodable};
 #[cfg(target_family = "wasm")]
 pub use web::{resolve_duration, validate_decodable};
+
+// -- Formats ----------------------------------------------------------------
+
+/// Extensions the bundled symphonia decoders can actually play. Anything else
+/// is hidden from the picker rather than offered and then rejected at import.
+///
+/// Deliberately absent: `opus` (Ogg demuxes, but there is no Opus decoder) and
+/// `wma` (no ASF demuxer at all).
+const AUDIO_EXTS: &[&str] = &[
+    "mp3", "mp2", "mp1", "flac", "ogg", "oga", "wav", "wave", "aac", "m4a", "m4b", "aiff", "aif",
+    "aifc",
+];
+
+/// Whether the name says it is a song audium can play.
+pub fn is_audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
 
 // -- Channel types ----------------------------------------------------------
 

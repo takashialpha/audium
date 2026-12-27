@@ -1,3 +1,6 @@
+//! The sidebar: the library and the playlists, which choose what the tracklist
+//! shows.
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -6,8 +9,9 @@ use ratatui::{
     widgets::{List, ListItem, ListState, Paragraph},
 };
 
-use super::layout::{Theme, render_empty_state, str_width, styled_block, truncate};
+use super::layout::{render_empty_state, str_width, styled_block, truncate};
 use crate::app::{AppState, Focus, SidebarItem};
+use crate::theme::Theme;
 
 /// Columns a list row spends on its selection marker.
 const MARKER: &str = "> ";

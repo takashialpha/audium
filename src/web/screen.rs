@@ -7,6 +7,7 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use std::convert::Infallible;
+use unicode_width::UnicodeWidthStr;
 
 use super::Host;
 
@@ -39,6 +40,7 @@ const BG: u8 = 0;
 /// of a colour, having no bold face.
 const BRIGHT: u8 = 8;
 
+/// A [`Host`] as a ratatui backend.
 pub struct Screen<H> {
     pub host: H,
 }
@@ -60,6 +62,12 @@ impl<H: Host> Backend for Screen<H> {
             let (fg, bg) = colours(cell);
             // one character to a cell, so an accent drawn as a second one goes
             let ch = cell.symbol().chars().next().unwrap_or(' ');
+            // a wide one covers the next cell too, which ratatui leaves out: a
+            // terminal blanks it by itself. Blanked first, in case the page
+            // draws the character across both.
+            if cell.symbol().width() > 1 {
+                self.host.put(x + 1, y, ' ', fg, bg);
+            }
             self.host.put(x, y, ch, fg, bg);
         }
         Ok(())

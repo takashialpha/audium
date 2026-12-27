@@ -8,8 +8,8 @@ use std::{
 };
 
 use super::{Import, Tags, tags_of};
-use crate::filepicker::is_audio;
 use crate::library::Track;
+use crate::player::is_audio;
 
 /// Basename of the index inside the data directory.
 ///
