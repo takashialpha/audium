@@ -134,17 +134,16 @@ impl AppState {
 
     /// Filter input (captures printable chars when active).
     fn handle_filter_key(&mut self, code: KeyCode) -> bool {
+        // applied with Enter it still hides tracks, so Esc undoes that before it
+        // means anything else
+        if code == KeyCode::Esc && (self.filter_active || !self.tracklist_filter.is_empty()) {
+            self.clear_filter();
+            return true;
+        }
         if !self.filter_active {
             return false;
         }
         match code {
-            KeyCode::Esc => {
-                self.tracklist_filter.clear();
-                self.filter_active = false;
-                self.tracklist_cursor = 0;
-                self.rebuild_filter_cache();
-                true
-            }
             KeyCode::Backspace => {
                 self.tracklist_filter.pop();
                 self.tracklist_cursor = 0;
@@ -189,10 +188,7 @@ impl AppState {
                 } else {
                     self.focus.cycle()
                 };
-                self.filter_active = false;
-                self.tracklist_filter.clear();
-                self.tracklist_cursor = 0;
-                self.rebuild_filter_cache();
+                self.clear_filter();
                 // landing on a sidebar frame points the tracklist at it
                 self.sync_active_view();
             }
@@ -216,7 +212,8 @@ impl AppState {
             KeyCode::Char('D') => self.action_clear_queue(),
             KeyCode::Char('c') => self.action_new_playlist(),
             KeyCode::Char('f') => self.action_open_filepicker(),
-            KeyCode::Char('m') => self.action_open_menu(),
+            // Esc gets here only once there is nothing left for it to close
+            KeyCode::Char('m') | KeyCode::Esc => self.action_open_menu(),
             KeyCode::Char('l') => self.loop_mode = self.loop_mode.cycle(),
             KeyCode::Char('z') => self.action_shuffle_playlist(),
             KeyCode::Char('[') => self.action_speed_down(),

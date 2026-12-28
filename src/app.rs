@@ -326,9 +326,14 @@ impl AppState {
         };
 
         self.active_view = item;
-        self.tracklist_cursor = 0;
+        self.clear_filter();
+    }
+
+    /// Drops the filter and shows the active view whole, from the top.
+    fn clear_filter(&mut self) {
         self.tracklist_filter.clear();
         self.filter_active = false;
+        self.tracklist_cursor = 0;
         self.rebuild_filter_cache();
     }
 

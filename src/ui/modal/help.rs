@@ -76,7 +76,7 @@ const HELP: &[HelpSection] = &[
     HelpSection {
         title: "Application",
         keys: &[
-            ("m", "Menu, settings and about"),
+            ("m / Esc", "Menu, settings and about"),
             ("?", "Toggle this help"),
             ("q", "Quit"),
         ],
