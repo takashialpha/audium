@@ -10,6 +10,7 @@ rust-version = "1.101"
 description = "A terminal music app"
 authors = ["takashialpha <dev@takashialpha.com>"]
 license = "GPL-3.0-or-later"
+homepage = "https://takashialpha.com/audium"
 repository = "https://github.com/takashialpha/audium"
 keywords = ["music", "player", "tui", "terminal", "audio"]
 categories = ["command-line-utilities", "multimedia::audio"]

@@ -1,3 +1,5 @@
+> **▶ You can try audium in your browser:** [takashialpha.com/audium](https://takashialpha.com/audium). Nothing to install, a few songs to start with, and any you add stay in your browser.
+
 <div align="center">
 
 <pre>
@@ -117,7 +119,7 @@ sudo dnf install alsa-utils alsa-lib-devel
 
 audium is also a library, and built for `wasm32-wasip1` it runs inside a web page: the same app, drawn on a grid of characters in 16 colors. It is for people embedding it. There is no page in this repository, and the `audium` command does not need any of this.
 
-It runs on [takashialpha.com/tty](https://takashialpha.com/tty): type `audium` there. The page's side of it, from the player to the storage, is in [webpages](https://github.com/takashialpha/webpages), starting at `bin/audium`.
+It runs on [takashialpha.com/audium](https://takashialpha.com/audium), and as `audium` in the shell on [takashialpha.com/tty](https://takashialpha.com/tty). The page's side of it, from the player to the storage, is in [webpages](https://github.com/takashialpha/webpages), starting at `bin/audium`.
 
 The page implements the `Host` trait (a screen, a player, somewhere to keep things), creates an `Audium`, and calls `frame` on every animation frame. [`examples/web.rs`](examples/web.rs) is the least that takes:
 
