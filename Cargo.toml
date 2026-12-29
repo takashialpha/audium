@@ -1,6 +1,6 @@
 [package]
 name = "audium"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 # The current stable at the time of release, not a support floor: audium tracks
 # the stable channel (see rust-toolchain.toml). Raise this to the new stable

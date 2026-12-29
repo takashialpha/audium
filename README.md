@@ -1,4 +1,4 @@
-> **▶ You can try audium in your browser:** [takashialpha.com/audium](https://takashialpha.com/audium). Nothing to install, a few songs to start with, and any you add stay in your browser.
+> **You can try audium in your browser:** [takashialpha.com/audium](https://takashialpha.com/audium). Nothing to install, a few songs to start with, and any you add stay in your browser.
 
 <div align="center">
 
@@ -125,10 +125,10 @@ The page implements the `Host` trait (a screen, a player, somewhere to keep thin
 
 ```sh
 rustup target add wasm32-wasip1
-cargo build --example web --target wasm32-wasip1
+cargo build --release --example web --target wasm32-wasip1
 ```
 
-No ALSA is needed for this build. Besides whatever your `Host` calls, the page has to answer the few WASI calls audium makes, all from `wasi_snapshot_preview1`: `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_write`, `proc_exit`, `random_get` and `sched_yield`. The environment can be empty, and there are no files.
+No ALSA is needed for this build, and it should be a release one: a debug build asks for more than audium uses. Besides whatever your `Host` calls, the page has to answer the few WASI calls audium makes, all from `wasi_snapshot_preview1`: `clock_time_get`, `environ_get`, `environ_sizes_get`, `fd_write`, `proc_exit`, `random_get` and `sched_yield`. The environment can be empty, and there are no files.
 
 A few things differ from the terminal:
 
@@ -159,13 +159,15 @@ $XDG_STATE_HOME/audium/    # typically ~/.local/state/audium/
 
 The index lists tracks and playlist entries by filename, so it is genuinely hand-editable (add a song to a playlist by typing its filename) and identical across machines. audium re-validates it on the next launch, so feel free to reorganise playlists in a text editor.
 
-`audium.json` carries a `version` field, and audium **never migrates an index it cannot read**. Anything unrecognised is renamed to `audium.v<n>.json` and left in place; the collection is then rebuilt by re-scanning `music/`. Nothing is ever deleted.
+`audium.json` carries a `version` field, and audium **never migrates an index it cannot read**. Anything unrecognised is renamed to `audium.v<n>.json`, or `audium.v<n>-1.json` and so on if that is taken, and left in place; the collection is then rebuilt by re-scanning `music/`. Nothing is ever deleted.
 
 Every file audium writes, index and tags alike, is written to a temporary file and renamed into place, so a crash or a power cut leaves the previous version intact rather than a half-written one.
 
 ### Upgrading
 
-The same procedure applies to every upgrade, from any version, and to downgrades:
+From 2.0.0 on there is nothing to do: the library, playlists and settings carry over.
+
+Coming from anything older, or going back to it, the index cannot be read across:
 
 1. Make sure your audio files are in `$XDG_DATA_HOME/audium/music/`. If you are coming from a version that stored them elsewhere (very early releases used `~/.audium/music/`), copy them there first.
 2. Start audium. Every file in `music/` is re-imported, with its name and metadata read back from the file's own tags.
@@ -173,9 +175,9 @@ The same procedure applies to every upgrade, from any version, and to downgrades
 
 Playlists are the only thing lost, because they are the only thing that exists solely in the index. Titles, artists, albums and lyrics all live in the files' own tags, that includes the ones you edit inside audium, so they come back with the tracks. Your old index file is left on disk untouched: open it to see what your playlists held, then delete it once you're done.
 
-Preferences are not carried over either: `settings.json` moved from the data directory to `$XDG_CONFIG_HOME/audium/`; it's recommended to set them inside audium.
+Preferences from before 2.0.0 are not carried over either: `settings.json` moved from the data directory to `$XDG_CONFIG_HOME/audium/`; it's recommended to set them inside audium.
 
-Old files audium no longer reads, safe to remove by hand: `$XDG_DATA_HOME/audium/settings.json`, `library.json`, `~/.audium/`, and any `audium.v<n>.json`.
+Old files audium no longer reads, safe to remove by hand: `$XDG_DATA_HOME/audium/settings.json`, `library.json`, `~/.audium/`, and any `audium.v<n>.json` once you have your playlists back.
 
 ---
 
