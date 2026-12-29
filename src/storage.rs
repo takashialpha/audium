@@ -31,6 +31,18 @@ pub use web::{
     write_tags,
 };
 
+/// What to call an index of this version that is being set aside: a name not
+/// `taken`, since the last one may be the only record of somebody's playlists.
+fn aside_name(version: u32, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = format!("audium.v{version}.json");
+    let mut i = 1u32;
+    while taken(&name) {
+        name = format!("audium.v{version}-{i}.json");
+        i += 1;
+    }
+    name
+}
+
 /// What importing a file came to.
 pub enum Import {
     /// It was in the library already, as this track.

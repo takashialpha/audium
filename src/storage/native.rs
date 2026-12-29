@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Import, Tags, tags_of};
+use super::{Import, Tags, aside_name, tags_of};
 use crate::library::Track;
 use crate::player::is_audio;
 
@@ -152,7 +152,9 @@ pub fn read_index() -> Result<Option<String>> {
 /// recovery.
 pub fn set_index_aside(version: u32) -> Result<()> {
     let index = index_path()?;
-    let aside = index.with_extension(format!("v{version}.json"));
+    let aside = index.with_file_name(aside_name(version, |name| {
+        index.with_file_name(name).exists()
+    }));
     fs::rename(&index, &aside)
         .with_context(|| format!("setting aside an unreadable index at {}", aside.display()))
 }
@@ -174,15 +176,19 @@ pub fn songs() -> Result<FxHashMap<String, PathBuf>> {
     // path keeps the real bytes, so such a file round-trips instead of
     // looking missing and being re-imported every launch.
     let mut present: FxHashMap<String, PathBuf> = FxHashMap::default();
-    if let Ok(entries) = fs::read_dir(&music_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file()
-                && is_audio(&path)
-                && let Some(name) = path.file_name()
-            {
-                present.insert(name.to_string_lossy().into_owned(), path);
-            }
+    // a folder that cannot be read is not an empty one: taking it for that
+    // would drop every track from the index, and the playlists with them
+    let entries = fs::read_dir(&music_dir)
+        .with_context(|| format!("reading the music directory at {}", music_dir.display()))?;
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("reading the music directory at {}", music_dir.display()))?
+            .path();
+        if path.is_file()
+            && is_audio(&path)
+            && let Some(name) = path.file_name()
+        {
+            present.insert(name.to_string_lossy().into_owned(), path);
         }
     }
 
@@ -244,8 +250,16 @@ pub fn import(source: &Path, tracks: &[Track]) -> Result<Import> {
         default_dest
     };
 
-    fs::copy(source, &dest)
-        .with_context(|| format!("copying {} -> {}", source.display(), dest.display()))?;
+    // to a scratch copy first, or half a song would be taken for a whole one
+    // on the next launch. `.tmp` keeps a leftover out of `is_audio`, and a name
+    // of its own cannot make a long one too long.
+    let tmp = music_dir.join("audium-import.tmp");
+    let copied = fs::copy(source, &tmp).and_then(|_| fs::rename(&tmp, &dest));
+    if copied.is_err() {
+        // best effort: it is only in the way
+        let _ = fs::remove_file(&tmp);
+    }
+    copied.with_context(|| format!("copying {} -> {}", source.display(), dest.display()))?;
     Ok(Import::New(dest))
 }
 

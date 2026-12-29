@@ -186,6 +186,8 @@ impl<H: Host> Audium<H> {
         let known = store::holds(name);
         store::receive(bytes);
         self.session.state.import_file(Path::new(name));
+        // still there when it was refused by its name alone
+        store::forget();
         self.session.redraw();
         if !known && store::holds(name) {
             self.host().keep_song(name);

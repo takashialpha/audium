@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Import, Tags, tags_of};
+use super::{Import, Tags, aside_name, tags_of};
 use crate::library::Track;
 
 const INDEX_FILE: &str = "audium.json";
@@ -115,6 +115,11 @@ pub fn receive(bytes: Vec<u8>) {
     with(|store| store.incoming = Some(bytes));
 }
 
+/// Lets go of a file that turned out not to be imported.
+pub fn forget() {
+    with(|store| store.incoming = None);
+}
+
 /// Whether a song of this name is stored.
 pub fn holds(name: &str) -> bool {
     with(|store| store.songs.contains_key(name))
@@ -168,7 +173,8 @@ pub fn read_index() -> Result<Option<String>> {
 /// Keeps an index this build cannot read under another name.
 pub fn set_index_aside(version: u32) -> Result<()> {
     load_config(INDEX_FILE).map_or(Ok(()), |raw| {
-        save_config(&format!("audium.v{version}.json"), &raw)
+        let name = aside_name(version, |name| load_config(name).is_some());
+        save_config(&name, &raw)
     })
 }
 
