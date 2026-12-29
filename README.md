@@ -165,19 +165,28 @@ Every file audium writes, index and tags alike, is written to a temporary file a
 
 ### Upgrading
 
-From 2.0.0 on there is nothing to do: the library, playlists and settings carry over.
+This works from any version to any other, older ones included: save your songs, erase what audium left behind, and set it up again inside the app.
 
-Coming from anything older, or going back to it, the index cannot be read across:
+1. **Save your songs.** Quit audium and copy its `music/` folder somewhere else. It may hold the only copy you have, and step 2 erases it. Use the line for the folder you have; early versions used the first:
 
-1. Make sure your audio files are in `$XDG_DATA_HOME/audium/music/`. If you are coming from a version that stored them elsewhere (very early releases used `~/.audium/music/`), copy them there first.
-2. Start audium. Every file in `music/` is re-imported, with its name and metadata read back from the file's own tags.
-3. Recreate your playlists.
+   ```sh
+   cp -r ~/.audium/music ~/audium-songs
+   cp -r ~/.local/share/audium/music ~/audium-songs
+   ```
 
-Playlists are the only thing lost, because they are the only thing that exists solely in the index. Titles, artists, albums and lyrics all live in the files' own tags, that includes the ones you edit inside audium, so they come back with the tracks. Your old index file is left on disk untouched: open it to see what your playlists held, then delete it once you're done.
+   To rebuild your playlists by hand later, copy `audium.json` or `library.json` from beside `music/` too: they are plain JSON, and list what each playlist held.
 
-Preferences from before 2.0.0 are not carried over either: `settings.json` moved from the data directory to `$XDG_CONFIG_HOME/audium/`; it's recommended to set them inside audium.
+2. **Erase the old paths.** Check that `~/audium-songs` has your songs first. Not every version made all of these, and if you set the `XDG_*` variables, look there instead:
 
-Old files audium no longer reads, safe to remove by hand: `$XDG_DATA_HOME/audium/settings.json`, `library.json`, `~/.audium/`, and any `audium.v<n>.json` once you have your playlists back.
+   ```sh
+   rm -rf ~/.audium ~/.local/share/audium ~/.config/audium ~/.local/state/audium
+   ```
+
+3. **Set it up again.** Install the version you want and start it. Press `f` to import your songs, `c` to create a playlist, `p` to add a track to one, and `m` for the settings. The file picker takes one song at a time; for a whole collection, quit audium, copy the songs into `~/.local/share/audium/music/` and start it again.
+
+Titles, artists, albums and lyrics come back with the songs, from their own tags. The exception is anything edited in a version before 2.0.0, which kept edits in `library.json` and not in the song: those have to be typed again.
+
+From 2.0.0 on you can also just install the new version over the old one: the library, playlists and settings carry over.
 
 ---
 
